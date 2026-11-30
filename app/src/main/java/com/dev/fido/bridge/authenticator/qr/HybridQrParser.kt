@@ -29,6 +29,9 @@ object HybridQrParser {
             val publicKey = cborMap[0L] as? ByteArray ?: return null
             val secret = (cborMap[1L] as? ByteArray)?.takeIf { it.size == 16 } ?: return null
 
+            // Enforce mandatory unsigned numAssignedDomains (Key 2) per CTAP 2.3 §11.5.1.1 & PXP v1.0 §5.3.1.
+            if ((cborMap[2L] as? Long)?.let { it >= 0L } != true) return null
+
             // Extract optional epoch seconds (Key 3) and flow hint (Key 5) per CTAP 2.3 §11.5.1.1
             val timestampSeconds = (cborMap[3L] as? Long)?.takeIf { it > 0L }
             val operationHint = when (val rawHint = cborMap[5L]) {
@@ -37,13 +40,23 @@ object HybridQrParser {
                 else -> null
             }?.let { if (it == "mc") "mc" else "ga" } ?: "ga"
 
-            // Parse optional supported transport channels list (Key 6: 0 = WebSockets, 1 = BLE L2CAP)
-            // per PXP §5.3.1, defaulting to WebSockets (0) when absent for backwards compatibility.
-            val supportedTransports = (cborMap[6L] as? List<*>)
-                ?.mapNotNull { (it as? Number)?.toInt() }
-                ?.toSet()
-                ?.takeIf { it.isNotEmpty() }
-                ?: setOf(0)
+            // Default absent Key 6 to WebSockets (0), or intersect list entries with supported
+            // channels (0 = WebSockets, 1 = BLE L2CAP) while ignoring unknown values per PXP v1.0 §5.3.1 & §6.1.
+            val supportedTransports = if (!cborMap.containsKey(6L)) {
+                setOf(0)
+            } else {
+                (cborMap[6L] as? List<*>)
+                    ?.mapNotNull { item ->
+                        when (item) {
+                            0L -> 0
+                            1L -> 1
+                            else -> null
+                        }
+                    }
+                    ?.toSet()
+                    ?.takeIf { it.isNotEmpty() }
+                    ?: return null
+            }
 
             // In CTAP 2.3 §11.5.1.1, QR CBOR Key 2 is numAssignedDomains, NOT the tunnel server ID.
             // Resolve tunnel server ID dynamically to support user runtime overrides alongside build-time defaults.
