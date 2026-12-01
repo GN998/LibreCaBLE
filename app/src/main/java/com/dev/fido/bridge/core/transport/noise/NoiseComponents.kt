@@ -348,12 +348,12 @@ class NoiseCrypter(private val rKey: ByteArray, private val wKey: ByteArray) {
 
     /**
      * Authenticate, decrypt, and unpad transport ciphertext with AES-256-GCM.
-     * Throw GeneralSecurityException if GCM tag verification or 32-byte padding validation fails.
+     * Throw GeneralSecurityException if GCM tag verification or padding validation fails.
      */
     @Synchronized
     fun decrypt(cipher: ByteArray): ByteArray {
         val padded = CryptoHelper.aesGcm(Cipher.DECRYPT_MODE, rKey, nonce(rCtr++), cipher)
-        return unpad32(padded) ?: throw GeneralSecurityException("Invalid caBLE transport padding")
+        return unpad(padded) ?: throw GeneralSecurityException("Invalid caBLE transport padding")
     }
 
     private fun pad32(src: ByteArray): ByteArray {
@@ -370,10 +370,11 @@ class NoiseCrypter(private val rKey: ByteArray, private val wKey: ByteArray) {
         0, 0, 0, 0, 0, 0, 0, 0, ((c ushr 24) and 0xFF).toByte(), ((c ushr 16) and 0xFF).toByte(), ((c ushr 8) and 0xFF).toByte(), (c and 0xFF).toByte()
     )
 
-    private fun unpad32(padded: ByteArray): ByteArray? {
+    private fun unpad(padded: ByteArray): ByteArray? {
         if (padded.isEmpty()) return null
         val padLen = (padded[padded.lastIndex].toInt() and 0xFF) + 1
-        if (padLen > 32 || padLen > padded.size) return null
+        // Allow padding up to 256 bytes per PXP v1.0 §6.2 while rejecting out-of-bounds lengths
+        if (padLen > padded.size) return null
         val dataLen = padded.size - padLen
         return padded.copyOfRange(0, dataLen)
     }
