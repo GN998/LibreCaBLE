@@ -124,7 +124,10 @@ class AuthenticatorL2capChannel(
                     Log.w("AuthL2capChannel", "L2CAP read error", e)
                 }
             } finally {
-                runCatching { clientSocket.close() }
+                // Defer socket close to the writer coroutine on graceful close() so queued frames flush before teardown
+                if (!isClosed) {
+                    runCatching { clientSocket.close() }
+                }
                 onDisconnected()
             }
         }

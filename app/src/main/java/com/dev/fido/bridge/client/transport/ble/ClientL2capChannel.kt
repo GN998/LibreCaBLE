@@ -151,7 +151,10 @@ class ClientL2capChannel(
                     Log.w("ClientL2capChannel", "L2CAP read error", e)
                 }
             } finally {
-                runCatching { l2capSocket.close() }
+                // Defer socket close to the writer coroutine on graceful close() so queued frames flush before teardown
+                if (!isClientClosed) {
+                    runCatching { l2capSocket.close() }
+                }
                 onDisconnected()
             }
         }
