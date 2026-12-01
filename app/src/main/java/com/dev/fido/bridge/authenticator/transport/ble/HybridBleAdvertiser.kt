@@ -66,8 +66,10 @@ class HybridBleAdvertiser(
                 .setTxPowerLevel(AdvertisingSetParameters.TX_POWER_HIGH)
                 .build()
 
-            // Omit redundant 16-bit Service UUID AD structure on extended connectable adverts to minimize AUX_ADV_IND airtime
+            // Include 16-bit FIDO Service UUID AD structure alongside Service Data per PXP v1.0 §5.4.1
+            // so platform BLE scan filters (e.g. macOS CoreBluetooth / Windows) do not drop extended adverts.
             val data = AdvertiseData.Builder()
+                .addServiceUuid(serviceUuid)
                 .addServiceData(serviceUuid, extendedServiceData)
                 .setIncludeDeviceName(false)
                 .setIncludeTxPowerLevel(false)
