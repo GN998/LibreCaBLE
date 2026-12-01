@@ -18,6 +18,7 @@ import java.io.DataInputStream
 import java.io.DataOutputStream
 import java.io.EOFException
 import java.io.IOException
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * BLE L2CAP Connection-oriented Channel (CoC) client implementation per PXP §6.1.2 / CTAP 2.3 §11.5.1.1.2.
@@ -29,7 +30,8 @@ class ClientL2capChannel(
     private val onConnected: () -> Unit,
     private val onMessageReceived: (ByteArray) -> Unit,
     private val onConnectFailed: (Throwable) -> Unit,
-    private val onDisconnected: () -> Unit
+    private val onDisconnected: () -> Unit,
+    private val connectTimeoutMs: Long = 0L
 ) : PxpDataChannel {
 
     companion object {
@@ -69,11 +71,32 @@ class ClientL2capChannel(
                 return@launch
             }
 
+            val connectSettled = AtomicBoolean(false)
+            val connectTimeoutJob = if (connectTimeoutMs > 0L) {
+                launch {
+                    delay(connectTimeoutMs)
+                    // Close the socket to unblock BluetoothSocket.connect() only if CoC setup has not completed
+                    if (connectSettled.compareAndSet(false, true)) {
+                        Log.w("ClientL2capChannel", "L2CAP connect timed out after ${connectTimeoutMs}ms on PSM $psm")
+                        runCatching { l2capSocket.close() }
+                    }
+                }
+            } else {
+                null
+            }
+
             try {
                 l2capSocket.connect()
+                if (!connectSettled.compareAndSet(false, true)) {
+                    throw IOException("L2CAP connect timed out after ${connectTimeoutMs}ms")
+                }
+                connectTimeoutJob?.cancel()
                 Log.d("ClientL2capChannel", "L2CAP CoC connected on PSM $psm")
             } catch (t: Throwable) {
+                connectSettled.set(true)
+                connectTimeoutJob?.cancel()
                 runCatching { l2capSocket.close() }
+                if (t is CancellationException) throw t
                 if (!isClientClosed) {
                     Log.w("ClientL2capChannel", "L2CAP connect failed on PSM $psm", t)
                     onConnectFailed(t)

@@ -26,6 +26,11 @@ import java.util.concurrent.atomic.AtomicBoolean
 class ClientTransportManager(
     private val bleScanner: HybridBleScanner
 ) {
+    companion object {
+        // Bound blocking L2CAP socket connect to 2.6s (+ 110ms HCI scan settle = ~2.71s) when a tunnel route exists
+        private const val L2CAP_CONNECT_TIMEOUT_MS = 2_600L
+    }
+
     private val transportScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
 
     @Volatile
@@ -295,7 +300,8 @@ class ClientTransportManager(
                     } else {
                         onChannelDisconnected(l2cap)
                     }
-                }
+                },
+                connectTimeoutMs = if (hasValidTunnelRoute) L2CAP_CONNECT_TIMEOUT_MS else 0L
             )
             synchronized(this) {
                 activeChannel = l2cap
