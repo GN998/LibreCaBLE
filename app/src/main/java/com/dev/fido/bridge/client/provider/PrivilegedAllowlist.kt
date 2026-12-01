@@ -37,13 +37,8 @@ object PrivilegedAllowlist {
             }.removeSuffix("/")
         }
 
-        // Fall back to apkContentsSigners when signingCertificateHistory is null or empty on ROMs without rotation lineage
-        val signingInfo = callingAppInfo.signingInfo
-        val signer = if (signingInfo.hasMultipleSigners()) {
-            signingInfo.apkContentsSigners.first()
-        } else {
-            signingInfo.signingCertificateHistory?.firstOrNull() ?: signingInfo.apkContentsSigners.first()
-        }
+        // Hash the active APK signer per Android CredentialProvider guidelines so rotated v3 keys match current Digital Asset Links
+        val signer = callingAppInfo.signingInfo.apkContentsSigners.first()
         val certHash = CryptoUtils.sha256(signer.toByteArray())
         return "android:apk-key-hash:${CryptoUtils.encodeBase64UrlNoPadding(certHash)}"
     }

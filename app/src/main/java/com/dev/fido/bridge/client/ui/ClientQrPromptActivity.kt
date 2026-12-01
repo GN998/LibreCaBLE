@@ -287,13 +287,14 @@ class ClientQrPromptActivity : AppCompatActivity() {
                 .firstOrNull() ?: return null
 
             val origin = PrivilegedAllowlist.resolveOrigin(this, getReq.callingAppInfo)
-            val callerPkg = if (getReq.callingAppInfo.isOriginPopulated()) null else getReq.callingAppInfo.packageName
+            val isPrivileged = getReq.callingAppInfo.isOriginPopulated()
 
+            // Honor external clientDataHash exclusively for allowlisted privileged callers per Android CredentialProvider spec
             return ClientWebAuthnAssembler.prepareGetAssertion(
                 requestJson = pubKeyOption.requestJson,
                 origin = origin,
-                providedClientDataHash = pubKeyOption.clientDataHash,
-                packageName = callerPkg
+                providedClientDataHash = if (isPrivileged) pubKeyOption.clientDataHash else null,
+                packageName = if (isPrivileged) null else getReq.callingAppInfo.packageName
             )
         }
 
@@ -303,13 +304,14 @@ class ClientQrPromptActivity : AppCompatActivity() {
             val pubKeyCreate = createReq.callingRequest as? CreatePublicKeyCredentialRequest ?: return null
 
             val origin = PrivilegedAllowlist.resolveOrigin(this, createReq.callingAppInfo)
-            val callerPkg = if (createReq.callingAppInfo.isOriginPopulated()) null else createReq.callingAppInfo.packageName
+            val isPrivileged = createReq.callingAppInfo.isOriginPopulated()
 
+            // Honor external clientDataHash exclusively for allowlisted privileged callers per Android CredentialProvider spec
             return ClientWebAuthnAssembler.prepareMakeCredential(
                 requestJson = pubKeyCreate.requestJson,
                 origin = origin,
-                providedClientDataHash = pubKeyCreate.clientDataHash,
-                packageName = callerPkg
+                providedClientDataHash = if (isPrivileged) pubKeyCreate.clientDataHash else null,
+                packageName = if (isPrivileged) null else createReq.callingAppInfo.packageName
             )
         }
 

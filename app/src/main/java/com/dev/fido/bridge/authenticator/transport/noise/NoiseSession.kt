@@ -17,7 +17,7 @@ class NoiseSession(
     var isHandshakeComplete = false
         private set
 
-    private var noiseState: NoiseHandshakeState? = null
+    private var handshakePsk: ByteArray? = null
     private var crypter: NoiseCrypter? = null
     private val ephPriv: ECPrivateKey
     private val phoneEphemeralPubKey: ByteArray
@@ -34,13 +34,7 @@ class NoiseSession(
         // Reset handshake flag and session crypter so fallback channels never reuse stale transport state
         isHandshakeComplete = false
         crypter = null
-
-        val nh = NoiseHandshakeState()
-        noiseState = nh
-
-        nh.mixHash(byteArrayOf(1))
-        nh.mixHash(peerPublicKeyBytes)
-        nh.mixKeyAndHash(psk)
+        handshakePsk = psk.copyOf()
 
         Log.d("NoiseSession", "Noise KNpsk0 initialized with derived PSK, waiting for ClientHello")
     }
@@ -48,7 +42,8 @@ class NoiseSession(
     // Step 2: Process the incoming ClientHello and generate ServerHello
     @Synchronized
     fun processClientHelloAndGenerateServerHello(clientHello: ByteArray): ByteArray {
-        val nh = checkNotNull(noiseState) { "Handshake not initialized" }
+        check(!isHandshakeComplete) { "Handshake already complete" }
+        val psk = checkNotNull(handshakePsk) { "Handshake not initialized" }
 
         if (clientHello.size < 81) {
             throw IllegalArgumentException("ClientHello message too short: ${clientHello.size} bytes")
@@ -56,6 +51,12 @@ class NoiseSession(
 
         val pcEphemeralPubKey = clientHello.copyOfRange(0, 65)
         val clientHelloPayload = clientHello.copyOfRange(65, clientHello.size)
+
+        // Build a fresh handshake state per verification attempt so unauthenticated frames on one candidate channel never taint another
+        val nh = NoiseHandshakeState()
+        nh.mixHash(byteArrayOf(1))
+        nh.mixHash(peerPublicKeyBytes)
+        nh.mixKeyAndHash(psk)
 
         nh.mixHash(pcEphemeralPubKey)
         nh.mixKey(pcEphemeralPubKey)
@@ -79,8 +80,9 @@ class NoiseSession(
 
         val (rx, tx) = nh.splitSessionKeys()
         crypter = NoiseCrypter(rx, tx)
-        // Release ephemeral handshake state and intermediate chaining keys once transport keys are split
-        noiseState = null
+        // Zeroize and release cached PSK once transport keys are split
+        psk.fill(0)
+        handshakePsk = null
         isHandshakeComplete = true
 
         Log.d("NoiseSession", "Processed ClientHello, generated ServerHello. Handshake complete.")
