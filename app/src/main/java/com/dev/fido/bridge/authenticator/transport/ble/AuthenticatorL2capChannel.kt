@@ -93,7 +93,7 @@ class AuthenticatorL2capChannel(
                     // Allow the BLE controller to finish transmitting queued L2CAP CoC credits in the background
                     // after close() is called so closing the socket does not abort the final CTAP response frame.
                     if (isClosed) {
-                        delay(500)
+                        delay(100)
                     }
                 } catch (e: CancellationException) {
                     throw e
