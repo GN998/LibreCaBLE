@@ -41,10 +41,15 @@ class TunnelWebsocket(
 
         webSocket = SharedHttpClient.sharedClient.newWebSocket(request, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
-                // Verify the negotiated WebSocket subprotocol matches "fido.cable" per CTAP 2.3 §11.5.1.1.1
+                // Reject tunnel connections that omit or mismatch the mandatory "fido.cable" subprotocol per CTAP 2.3 §11.5.1.1.1 & PXP v1.0 §6.1.1
                 val negotiatedSubprotocol = response.header("Sec-WebSocket-Protocol")
-                if (negotiatedSubprotocol != null && !negotiatedSubprotocol.equals("fido.cable", ignoreCase = true)) {
-                    Log.w("TunnelWebsocket", "Unexpected WebSocket subprotocol: $negotiatedSubprotocol")
+                if (!negotiatedSubprotocol.equals("fido.cable", ignoreCase = true)) {
+                    Log.w("TunnelWebsocket", "Missing or unexpected WebSocket subprotocol: $negotiatedSubprotocol")
+                    isClientClosed = true
+                    webSocket.close(1002, "Invalid subprotocol")
+                    onStatusUpdate?.invoke("WebSocket Error: Invalid subprotocol")
+                    onDisconnected?.invoke()
+                    return
                 }
 
                 // Omit derived tunnel hostname from UI and logs to prevent exposing custom relay infrastructure

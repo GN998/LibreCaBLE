@@ -40,9 +40,15 @@ class ClientTunnelWebsocket(
 
         webSocket = SharedHttpClient.sharedClient.newWebSocket(request, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
+                // Reject tunnel connections that omit or mismatch the mandatory "fido.cable" subprotocol per CTAP 2.3 §11.5.1.1.1 & PXP v1.0 §6.1.1
                 val negotiatedSubprotocol = response.header("Sec-WebSocket-Protocol")
-                if (negotiatedSubprotocol != null && !negotiatedSubprotocol.equals("fido.cable", ignoreCase = true)) {
-                    Log.w("ClientTunnelWs", "Unexpected WebSocket subprotocol: $negotiatedSubprotocol")
+                if (!negotiatedSubprotocol.equals("fido.cable", ignoreCase = true)) {
+                    Log.w("ClientTunnelWs", "Missing or unexpected WebSocket subprotocol: $negotiatedSubprotocol")
+                    isClientClosed = true
+                    webSocket.close(1002, "Invalid subprotocol")
+                    onStatusUpdate?.invoke("WebSocket Error: Invalid subprotocol")
+                    onDisconnected?.invoke()
+                    return
                 }
                 Log.d("ClientTunnelWs", "Client WebSocket Tunnel Connected!")
                 onStatusUpdate?.invoke("Tunnel connected, performing Noise handshake...")
