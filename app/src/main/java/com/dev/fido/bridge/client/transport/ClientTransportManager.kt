@@ -59,7 +59,7 @@ class ClientTransportManager(
     /**
      * Start a QR-initiated client transaction: scan for the authenticator's BLE EID advertisement,
      * connect over BLE L2CAP CoC (or fallback to the authenticator-selected WebSocket tunnel domain),
-     * complete the Noise KNpsk0 initiator handshake, negotiate UV capability from Post-Handshake GetInfo,
+     * complete the Noise KNpsk0 initiator handshake, negotiate UV and PRF capabilities from Post-Handshake GetInfo,
      * and exchange the CTAP2 command/response per PXP §6.1-6.2.
      */
     @Synchronized
@@ -187,9 +187,8 @@ class ClientTransportManager(
                     val getInfoBytes = postMap[1L] as? ByteArray
                         ?: throw IllegalArgumentException("Post-handshake message missing getInfo (key 1)")
 
-                    // Negotiate built-in UV support per CTAP 2.3 §6.1.1 / §6.2.2 based on peer GetInfo capabilities
-                    val supportsBuiltInUv = ClientCtapCodec.supportsBuiltInUv(getInfoBytes)
-                    val encodedCtapPayload = ClientCtapCodec.encodeRequest(ctapRequest, supportsBuiltInUv)
+                    // Negotiate built-in UV and PRF extension support from peer GetInfo capabilities per CTAP 2.3 §6.4
+                    val encodedCtapPayload = ClientCtapCodec.encodeRequest(ctapRequest, getInfoBytes)
 
                     // Send framed CTAP command (0x01 = typeCTAP || commandByte || CBOR) before dispatching UI status update
                     sendEncryptedFrame(sourceChannel, byteArrayOf(0x01) + encodedCtapPayload)

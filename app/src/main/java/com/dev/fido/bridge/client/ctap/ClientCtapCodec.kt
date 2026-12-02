@@ -9,6 +9,7 @@ import com.dev.fido.bridge.core.ctap.model.Ctap2Response
 import com.dev.fido.bridge.core.ctap.model.CtapStatus
 import com.dev.fido.bridge.core.ctap.model.PrfExtensionInput
 import com.dev.fido.bridge.core.ctap.model.PrfValues
+import com.dev.fido.bridge.core.security.CryptoUtils
 
 /**
  * Client-side CTAP2 encoder (for outbound commands) and decoder (for inbound authenticator responses)
@@ -16,31 +17,39 @@ import com.dev.fido.bridge.core.ctap.model.PrfValues
  */
 object ClientCtapCodec {
 
+    private fun decodeGetInfoMap(getInfoBytes: ByteArray): Map<*, *>? = runCatching {
+        val cborSlice = if (getInfoBytes.isNotEmpty() && getInfoBytes[0] == CtapStatus.SUCCESS) {
+            getInfoBytes.copyOfRange(1, getInfoBytes.size)
+        } else {
+            getInfoBytes
+        }
+        CtapCodec.SimpleCbor.read(cborSlice, strict = false) as? Map<*, *>
+    }.getOrNull()
+
     /**
-     * Inspect the authenticator's raw GetInfo response bytes from the post-handshake message
-     * and return whether built-in user verification (options["uv"]) is supported per CTAP 2.3 §6.4.
+     * Negotiate peer built-in UV (key 4) and hybrid PRF extension (key 2) capabilities in a single
+     * GetInfo CBOR pass before encoding the outbound CTAP2 command per CTAP 2.3 §6.4.
      */
-    fun supportsBuiltInUv(getInfoBytes: ByteArray): Boolean {
-        return runCatching {
-            val cborSlice = if (getInfoBytes.isNotEmpty() && getInfoBytes[0] == CtapStatus.SUCCESS) {
-                getInfoBytes.copyOfRange(1, getInfoBytes.size)
-            } else {
-                getInfoBytes
-            }
-            val infoMap = CtapCodec.SimpleCbor.read(cborSlice, strict = false) as? Map<*, *>
-            val optionsMap = infoMap?.get(4L) as? Map<*, *>
-            optionsMap?.get("uv") == true
-        }.getOrDefault(false)
+    fun encodeRequest(request: Ctap2Request, getInfoBytes: ByteArray): ByteArray {
+        val infoMap = decodeGetInfoMap(getInfoBytes)
+        val supportsBuiltInUv = (infoMap?.get(4L) as? Map<*, *>)?.get("uv") == true
+        val supportsPrf = (infoMap?.get(2L) as? List<*>)?.contains("prf") == true
+        return encodeRequest(
+            request = request,
+            authenticatorSupportsBuiltInUv = supportsBuiltInUv,
+            authenticatorSupportsPrf = supportsPrf
+        )
     }
 
     /**
      * Serialize a [Ctap2Request] into a wire command byte + canonical CBOR map.
-     * Strip the "uv" option if the peer authenticator does not advertise built-in UV support
-     * per CTAP 2.3 §6.1.1 / §6.2.2 to prevent protocol errors on restricted authenticators.
+     * Strip unadvertised "uv" and "prf" parameters per CTAP 2.3 §6.1.1 / §6.2.2 / §8 so authenticators
+     * without PRF support do not reject 5-level evalByCredential CBOR maps with ERR_INVALID_CBOR.
      */
     fun encodeRequest(
         request: Ctap2Request,
-        authenticatorSupportsBuiltInUv: Boolean = true
+        authenticatorSupportsBuiltInUv: Boolean = true,
+        authenticatorSupportsPrf: Boolean = true
     ): ByteArray {
         return when (request) {
             is Ctap2Request.GetInfo -> byteArrayOf(0x04)
@@ -64,9 +73,9 @@ object ClientCtapCodec {
                     request.excludeList?.takeIf { it.isNotEmpty() }?.let { list ->
                         put(5L, list.map { it.toCborMap() })
                     }
-                    // Preserve empty {"prf": {}} maps during MakeCredential so RPs that enable PRF at registration
-                    // without immediate eval salts still trigger hmac-secret creation per WebAuthn Level 3 §10.1.4.
-                    if (request.prf != null) {
+                    // Preserve empty {"prf": {}} maps when the peer advertises PRF so RPs without immediate
+                    // registration eval salts still trigger hmac-secret creation per WebAuthn Level 3 §10.1.4.
+                    if (request.prf != null && authenticatorSupportsPrf) {
                         put(6L, mapOf("prf" to request.prf.toCborMap()))
                     }
                     filteredOptions?.takeIf { it.isNotEmpty() }?.let { opts ->
@@ -82,9 +91,11 @@ object ClientCtapCodec {
                     request.allowList?.takeIf { it.isNotEmpty() }?.let { list ->
                         put(3L, list.map { it.toCborMap() })
                     }
-                    // Encode optional PRF extension dictionary in GetAssertion extensions (key 4) when non-empty
-                    request.prf?.toCborMap()?.takeIf { it.isNotEmpty() }?.let { prfCbor ->
-                        put(4L, mapOf("prf" to prfCbor))
+                    // Omit PRF extension when unadvertised in peer GetInfo to avoid 5-level CBOR depth rejections
+                    if (authenticatorSupportsPrf) {
+                        request.prf?.toCborMap()?.takeIf { it.isNotEmpty() }?.let { prfCbor ->
+                            put(4L, mapOf("prf" to prfCbor))
+                        }
                     }
                     val optionsMap = buildMap<String, Boolean> {
                         if (!request.userPresence) put("up", false)
@@ -104,8 +115,13 @@ object ClientCtapCodec {
 
     private fun PrfExtensionInput.toCborMap(): Map<String, Any> = buildMap {
         eval?.let { put("eval", it.toCborMap()) }
-        evalByCredential?.takeIf { it.isNotEmpty() }?.let { byCred ->
-            put("evalByCredential", byCred.mapValues { (_, v) -> v.toCborMap() })
+        // Encode evalByCredential keys as raw credential ID byte strings per hybrid CTAP2 wire format
+        evalByCredential?.mapNotNull { (credIdB64, vals) ->
+            val credIdBytes = CryptoUtils.decodeBase64Url(credIdB64).takeIf { it.isNotEmpty() }
+                ?: return@mapNotNull null
+            credIdBytes to vals.toCborMap()
+        }?.takeIf { it.isNotEmpty() }?.let { entries ->
+            put("evalByCredential", entries.toMap())
         }
     }
 
