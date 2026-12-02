@@ -10,6 +10,7 @@ import com.dev.fido.bridge.core.ctap.model.CtapStatus
 import com.dev.fido.bridge.core.ctap.model.PrfExtensionInput
 import com.dev.fido.bridge.core.ctap.model.PrfExtensionOutput
 import com.dev.fido.bridge.core.ctap.model.PrfValues
+import com.dev.fido.bridge.core.security.CryptoUtils
 import java.io.ByteArrayOutputStream
 import java.util.Arrays
 
@@ -235,11 +236,11 @@ object CtapCodec {
         val prfMap = extMap["prf"] as? Map<*, *> ?: return null
 
         val eval = (prfMap["eval"] as? Map<*, *>)?.let(::parsePrfValuesMap)
-        // Require Base64URL-encoded credential ID text strings as evalByCredential keys per WebAuthn Level 3 §10.1.4
+        // Convert raw credential ID byte-string keys from hybrid CTAP2 CBOR into Base64URL strings for WebAuthn JSON mapping
         val evalByCred = (prfMap["evalByCredential"] as? Map<*, *>)?.entries?.mapNotNull { (k, v) ->
-            val credIdB64 = (k as? String)?.takeIf { it.isNotEmpty() } ?: return@mapNotNull null
+            val credIdBytes = (k as? ByteArray)?.takeIf { it.isNotEmpty() } ?: return@mapNotNull null
             val vals = (v as? Map<*, *>)?.let(::parsePrfValuesMap) ?: return@mapNotNull null
-            credIdB64 to vals
+            CryptoUtils.encodeBase64UrlNoPadding(credIdBytes) to vals
         }?.toMap()?.takeIf { it.isNotEmpty() }
 
         return PrfExtensionInput(eval = eval, evalByCredential = evalByCred)

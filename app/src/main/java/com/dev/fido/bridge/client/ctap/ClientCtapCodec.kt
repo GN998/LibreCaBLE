@@ -9,6 +9,7 @@ import com.dev.fido.bridge.core.ctap.model.Ctap2Response
 import com.dev.fido.bridge.core.ctap.model.CtapStatus
 import com.dev.fido.bridge.core.ctap.model.PrfExtensionInput
 import com.dev.fido.bridge.core.ctap.model.PrfValues
+import com.dev.fido.bridge.core.security.CryptoUtils
 
 /**
  * Client-side CTAP2 encoder (for outbound commands) and decoder (for inbound authenticator responses)
@@ -114,8 +115,13 @@ object ClientCtapCodec {
 
     private fun PrfExtensionInput.toCborMap(): Map<String, Any> = buildMap {
         eval?.let { put("eval", it.toCborMap()) }
-        evalByCredential?.takeIf { it.isNotEmpty() }?.let { byCred ->
-            put("evalByCredential", byCred.mapValues { (_, v) -> v.toCborMap() })
+        // Encode evalByCredential keys as raw credential ID byte strings per hybrid CTAP2 wire format
+        evalByCredential?.mapNotNull { (credIdB64, vals) ->
+            val credIdBytes = CryptoUtils.decodeBase64Url(credIdB64).takeIf { it.isNotEmpty() }
+                ?: return@mapNotNull null
+            credIdBytes to vals.toCborMap()
+        }?.takeIf { it.isNotEmpty() }?.let { entries ->
+            put("evalByCredential", entries.toMap())
         }
     }
 
