@@ -28,8 +28,9 @@ object CtapMapper {
             req.allowList?.takeIf { it.isNotEmpty() }?.let { list ->
                 put("allowCredentials", list.toJsonArray())
             }
+            // Emit Android's synthetic prfAlreadyHashed extension so credential providers do not double-hash CTAP2 salts
             req.prf?.takeIf { it.hasEvaluationInputs() }?.let { prf ->
-                put("extensions", JSONObject().put("prf", prf.toJsonObject()))
+                put("extensions", JSONObject().put("prfAlreadyHashed", prf.toJsonObject()))
             }
         }.toString()
     }
@@ -70,7 +71,7 @@ object CtapMapper {
             // transport when the RP did not request PRF, preventing hardware keys (e.g. YubiKey)
             // from signing unrequested {"hmac-secret": true} into authData and triggering NotAllowedError.
             req.prf?.takeIf { it.hasEvaluationInputs() }?.let { prf ->
-                put("extensions", JSONObject().put("prf", prf.toJsonObject()))
+                put("extensions", JSONObject().put("prfAlreadyHashed", prf.toJsonObject()))
             }
         }.toString()
     }
@@ -79,8 +80,8 @@ object CtapMapper {
         eval != null || !evalByCredential.isNullOrEmpty()
 
     /**
-     * Serialize CTAP2 PRF inputs into WebAuthn JSON, attaching "prfAlreadyHashed": true
-     * when pre-hashed 32-byte evaluation salts are present so providers do not double-hash them.
+     * Serialize pre-hashed 32-byte CTAP2 PRF evaluation salts into the standard PRF dictionary shape
+     * expected under Android's synthetic "prfAlreadyHashed" extension.
      */
     private fun PrfExtensionInput.toJsonObject(): JSONObject = JSONObject().apply {
         eval?.let { put("eval", it.toJsonObject()) }
@@ -88,9 +89,6 @@ object CtapMapper {
             put("evalByCredential", JSONObject().apply {
                 map.forEach { (credIdB64, vals) -> put(credIdB64, vals.toJsonObject()) }
             })
-        }
-        if (hasEvaluationInputs()) {
-            put("prfAlreadyHashed", true)
         }
     }
 
