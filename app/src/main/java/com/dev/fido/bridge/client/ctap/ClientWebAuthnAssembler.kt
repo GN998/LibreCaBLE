@@ -1,5 +1,10 @@
 package com.dev.fido.bridge.client.ctap
 
+import androidx.credentials.exceptions.domerrors.DomError
+import androidx.credentials.exceptions.domerrors.NotSupportedError
+import androidx.credentials.exceptions.domerrors.SyntaxError
+import androidx.credentials.exceptions.publickeycredential.CreatePublicKeyCredentialDomException
+import androidx.credentials.exceptions.publickeycredential.GetPublicKeyCredentialDomException
 import com.dev.fido.bridge.core.ctap.codec.CtapCodec
 import com.dev.fido.bridge.core.ctap.model.CredentialDescriptor
 import com.dev.fido.bridge.core.ctap.model.Ctap2Request
@@ -62,7 +67,7 @@ object ClientWebAuthnAssembler {
 
         val allowList = json.optJSONArray("allowCredentials")?.toDescriptorList()
         val prfInput = json.optJSONObject("extensions")?.optJSONObject("prf")?.let { prfObj ->
-            parseAndHashPrfInput(prfObj, allowList)
+            parseAndHashPrfInput(prfObj, allowList = allowList, isRegistration = false)
         }
 
         val ctapReq = Ctap2Request.GetAssertion(
@@ -126,7 +131,7 @@ object ClientWebAuthnAssembler {
         // Extract WebAuthn §10.1.3 credProps extension input if requested by the Relying Party
         val credPropsRequested = extObj?.optBoolean("credProps", false) == true
         val prfInput = extObj?.optJSONObject("prf")?.let { prfObj ->
-            parseAndHashPrfInput(prfObj, allowList = null)
+            parseAndHashPrfInput(prfObj, allowList = null, isRegistration = true)
         }
 
         val options = buildMap<String, Boolean> {
@@ -165,25 +170,49 @@ object ClientWebAuthnAssembler {
     }
 
     /**
-     * Parse WebAuthn PRF extension JSON and domain-hash raw evaluation points into 32-byte salts
-     * per WebAuthn Level 3 §10.1.4.
+     * Parse WebAuthn PRF extension JSON, validate registration/assertion constraints, and domain-hash
+     * raw evaluation points into 32-byte salts per WebAuthn Level 3 §10.1.4.
      */
     private fun parseAndHashPrfInput(
         prfObj: JSONObject,
-        allowList: List<CredentialDescriptor>?
+        allowList: List<CredentialDescriptor>?,
+        isRegistration: Boolean
     ): PrfExtensionInput {
-        val eval = prfObj.optJSONObject("eval")?.let(::hashPrfValuesJson)
-
-        val evalByCredObj = prfObj.optJSONObject("evalByCredential")
-        val evalByCredential = if (evalByCredObj != null && !allowList.isNullOrEmpty()) {
-            val allowedIdsB64 = allowList.map { CryptoUtils.encodeBase64UrlNoPadding(it.id) }.toSet()
-            buildMap<String, PrfValues> {
-                for (key in evalByCredObj.keys()) {
-                    if (key in allowedIdsB64) {
-                        evalByCredObj.optJSONObject(key)?.let(::hashPrfValuesJson)?.let { put(key, it) }
+        val evalByCredential = if (!prfObj.isNull("evalByCredential")) {
+            // Reject evalByCredential during registration per WebAuthn Level 3 §10.1.4
+            if (isRegistration) {
+                throw prfDomException(true, NotSupportedError(), "PRF evalByCredential is not supported during registration")
+            }
+            val evalByCredObj = prfObj.optJSONObject("evalByCredential")
+                ?: throw prfDomException(false, SyntaxError(), "PRF evalByCredential must be a JSON object")
+            if (evalByCredObj.length() > 0) {
+                // Require non-empty allowCredentials when evalByCredential has entries per WebAuthn Level 3 §10.1.4
+                if (allowList.isNullOrEmpty()) {
+                    throw prfDomException(false, NotSupportedError(), "PRF evalByCredential requires non-empty allowCredentials")
+                }
+                // Match against canonical unpadded base64url allowList IDs to reject empty, padded/malformed, or unallowed keys in O(1)
+                val allowedIdsB64 = allowList.mapTo(HashSet()) { CryptoUtils.encodeBase64UrlNoPadding(it.id) }
+                buildMap<String, PrfValues> {
+                    for (key in evalByCredObj.keys()) {
+                        if (key.isEmpty() || key !in allowedIdsB64) {
+                            throw prfDomException(false, SyntaxError(), "PRF evalByCredential key must match allowCredentials")
+                        }
+                        val valObj = evalByCredObj.optJSONObject(key)
+                            ?: throw prfDomException(false, SyntaxError(), "PRF evaluation input must be a JSON object")
+                        put(key, hashPrfValuesJson(valObj, isRegistration = false))
                     }
                 }
-            }.takeIf { it.isNotEmpty() }
+            } else {
+                null
+            }
+        } else {
+            null
+        }
+
+        val eval = if (!prfObj.isNull("eval")) {
+            val evalObj = prfObj.optJSONObject("eval")
+                ?: throw prfDomException(isRegistration, SyntaxError(), "PRF eval must be a JSON object")
+            hashPrfValuesJson(evalObj, isRegistration)
         } else {
             null
         }
@@ -191,14 +220,47 @@ object ClientWebAuthnAssembler {
         return PrfExtensionInput(eval = eval, evalByCredential = evalByCredential)
     }
 
-    private fun hashPrfValuesJson(valObj: JSONObject): PrfValues? {
-        val firstStr = valObj.optString("first", "").takeIf { it.isNotEmpty() } ?: return null
-        val firstBytes = CryptoUtils.sha256(PRF_HASH_PREFIX + CryptoUtils.decodeBase64Url(firstStr))
-        val secondBytes = valObj.optString("second", "").takeIf { it.isNotEmpty() }?.let {
-            CryptoUtils.sha256(PRF_HASH_PREFIX + CryptoUtils.decodeBase64Url(it))
+    /**
+     * Extract and hash 'first' and optional 'second' PRF evaluation inputs while preserving valid 0-byte salts ("").
+     */
+    private fun hashPrfValuesJson(valObj: JSONObject, isRegistration: Boolean): PrfValues {
+        // Check string presence directly instead of non-empty length so valid 0-byte salts ("") are preserved
+        val firstStr = valObj.opt("first") as? String
+            ?: throw prfDomException(isRegistration, SyntaxError(), "PRF evaluation input missing 'first'")
+        val firstBytes = decodeAndHashPrfSalt(firstStr, isRegistration)
+        val secondBytes = if (!valObj.isNull("second")) {
+            val secondStr = valObj.opt("second") as? String
+                ?: throw prfDomException(isRegistration, SyntaxError(), "PRF evaluation input invalid 'second'")
+            decodeAndHashPrfSalt(secondStr, isRegistration)
+        } else {
+            null
         }
         return PrfValues(first = firstBytes, second = secondBytes)
     }
+
+    /**
+     * Strictly decode canonical unpadded Base64URL PRF input bytes and compute SHA-256("WebAuthn PRF\x00" || input).
+     */
+    private fun decodeAndHashPrfSalt(b64Url: String, isRegistration: Boolean): ByteArray {
+        // Verify round-trip canonical encoding since Android Base64.decode silently skips invalid characters
+        val rawBytes = try {
+            CryptoUtils.decodeBase64Url(b64Url)
+        } catch (_: IllegalArgumentException) {
+            null
+        }?.takeIf { CryptoUtils.encodeBase64UrlNoPadding(it) == b64Url }
+            ?: throw prfDomException(isRegistration, SyntaxError(), "Invalid base64url in PRF evaluation input")
+        return CryptoUtils.sha256(PRF_HASH_PREFIX + rawBytes)
+    }
+
+    /**
+     * Map WebAuthn PRF input validation failures directly to standard CredentialManager DOMExceptions.
+     */
+    private fun prfDomException(isRegistration: Boolean, domError: DomError, message: String): Exception =
+        if (isRegistration) {
+            CreatePublicKeyCredentialDomException(domError, message)
+        } else {
+            GetPublicKeyCredentialDomException(domError, message)
+        }
 
     private fun PrfExtensionOutput.toClientExtensionJson(isRegistration: Boolean): JSONObject = JSONObject().apply {
         // Populate "enabled" exclusively during registration per WebAuthn Level 3 §10.1.4
@@ -208,7 +270,7 @@ object ClientWebAuthnAssembler {
         results?.let { res ->
             put("results", JSONObject().apply {
                 put("first", CryptoUtils.encodeBase64UrlNoPadding(res.first))
-                res.second?.let { put("second", CryptoUtils.encodeBase64UrlNoPadding(it)) }
+                res.second?.let { put("second", CryptoUtils.encodeBase64UrlNoPadding(res.second)) }
             })
         }
     }
