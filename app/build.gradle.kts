@@ -20,7 +20,9 @@ val rawTunnelId = System.getenv("CUSTOM_TUNNEL_ID")?.takeIf { it.isNotBlank() }
 val tunnelId = rawTunnelId.toIntOrNull()
     ?: throw GradleException("Build failed: TUNNEL_ID must be a valid integer.")
 
-println("--> [Gradle Build Config] Successfully resolved TUNNEL_ID: $tunnelId")
+// Avoid printing raw custom tunnel IDs to public CI build logs
+val tunnelMode = if (tunnelId == 0) "default (0)" else "custom"
+println("--> [Gradle Build Config] Resolved TUNNEL_ID mode: $tunnelMode")
 
 android {
     namespace = "com.dev.fido.bridge"
@@ -29,18 +31,31 @@ android {
 
     // Enforce deterministic APK signing certificate so external credential providers
     // can reliably verify the app's SHA-256 fingerprint against their privileged allowlist.
+    val keystoreFile = rootProject.file("my-release-key.jks")
+    val hasReleaseKeystore = keystoreFile.exists() && keystoreFile.length() > 0L
+    val isReleaseSigningRequested = gradle.startParameter.taskNames.any { task ->
+        val name = task.substringAfterLast(':')
+        name.equals("build", ignoreCase = true) ||
+            name.equals("assemble", ignoreCase = true) ||
+            name.equals("bundle", ignoreCase = true) ||
+            (name.contains("Release", ignoreCase = true) && (
+                name.contains("assemble", ignoreCase = true) ||
+                    name.contains("bundle", ignoreCase = true) ||
+                    name.contains("package", ignoreCase = true) ||
+                    name.contains("sign", ignoreCase = true)
+                ))
+    }
+
     signingConfigs {
         create("fixedConfig") {
-            val keystoreFile = rootProject.file("my-release-key.jks")
-            if (keystoreFile.exists()) {
+            if (hasReleaseKeystore) {
                 storeFile = keystoreFile
                 // Prioritize environment variables (CI), fallback to local.properties (local dev)
                 storePassword = System.getenv("STORE_PASSWORD") ?: localProperties.getProperty("STORE_PASSWORD")
                 keyAlias = System.getenv("KEY_ALIAS") ?: localProperties.getProperty("KEY_ALIAS")
                 keyPassword = System.getenv("KEY_PASSWORD") ?: localProperties.getProperty("KEY_PASSWORD")
-            } else if (System.getenv("CI") == "true" || System.getenv("GITHUB_ACTIONS") == "true") {
-                // Fail fast in CI environments to prevent producing unsigned or mismatched APKs
-                // that silently break CredentialManager privileged allowlist checks.
+            } else if (isReleaseSigningRequested && (System.getenv("CI") == "true" || System.getenv("GITHUB_ACTIONS") == "true")) {
+                // Fail fast only on CI release packaging tasks so keyless PR checks and debug builds succeed
                 throw GradleException("Build failed: my-release-key.jks is missing in CI environment!")
             }
         }
@@ -58,11 +73,11 @@ android {
     }
 
     buildTypes {
-        getByName("debug") {
-            signingConfig = signingConfigs.getByName("fixedConfig")
-        }
         release {
-            signingConfig = signingConfigs.getByName("fixedConfig")
+            // Bind release signing only when keystore is materialized so keyless R8 and lint checks run cleanly
+            if (hasReleaseKeystore) {
+                signingConfig = signingConfigs.getByName("fixedConfig")
+            }
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(
