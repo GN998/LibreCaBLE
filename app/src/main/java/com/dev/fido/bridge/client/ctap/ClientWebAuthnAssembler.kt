@@ -411,18 +411,38 @@ object ClientWebAuthnAssembler {
         challengeBase64Url: String,
         origin: String,
         packageName: String?
-    ): ByteArray {
-        val obj = JSONObject().apply {
-            put("type", type)
-            put("challenge", challengeBase64Url)
-            put("origin", origin)
-            put("crossOrigin", false)
-            if (!packageName.isNullOrEmpty()) {
-                put("androidPackageName", packageName)
+    ): ByteArray = buildString(128) {
+        // Serialize CollectedClientData with deterministic field order and CCDToString escaping per WebAuthn Level 3 §5.8.1.1
+        append("{\"type\":")
+        appendCcdString(type)
+        append(",\"challenge\":")
+        appendCcdString(challengeBase64Url)
+        append(",\"origin\":")
+        appendCcdString(origin)
+        append(",\"crossOrigin\":false")
+        if (!packageName.isNullOrEmpty()) {
+            append(",\"androidPackageName\":")
+            appendCcdString(packageName)
+        }
+        append('}')
+    }.toByteArray(Charsets.UTF_8)
+
+    private fun StringBuilder.appendCcdString(value: String) {
+        append('"')
+        for (ch in value) {
+            when {
+                ch == '"' -> append("\\\"")
+                ch == '\\' -> append("\\\\")
+                ch < ' ' -> {
+                    val hex = "0123456789abcdef"
+                    append("\\u00")
+                    append(hex[ch.code ushr 4])
+                    append(hex[ch.code and 0x0F])
+                }
+                else -> append(ch)
             }
         }
-        // Unescape forward slashes escaped by Android's JSONObject so serialized origin URLs comply with WebAuthn §5.8.1.1 CCDToString rules
-        return obj.toString().replace("\\/", "/").toByteArray(Charsets.UTF_8)
+        append('"')
     }
 
     private fun JSONArray.toDescriptorList(): List<CredentialDescriptor> {
