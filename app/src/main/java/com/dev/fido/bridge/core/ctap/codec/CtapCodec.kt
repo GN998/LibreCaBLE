@@ -151,7 +151,7 @@ object CtapCodec {
             throw CtapCodecException(CtapStatus.ERR_INVALID_OPTION, "Option 'up'=false is not valid in MakeCredential")
         }
 
-        // Reject unsupported pinUvAuthParam (key 8) / pinUvAuthProtocol (key 9) per CTAP 2.3 §6.1.2 Step 4
+        // Reject unsupported pinUvAuthParam (key 8) / pinUvAuthProtocol (key 9) per CTAP 2.3 §6.1.2 Step 2
         validatePinUvAuthFields(map, paramKey = 8L, protocolKey = 9L)
 
         // Reject enterpriseAttestation (key 10) since "ep" option is not advertised per CTAP 2.3 §6.1.2 Step 9.1
@@ -294,7 +294,7 @@ object CtapCodec {
 
     /**
      * Type-check and reject pinUvAuthParam / pinUvAuthProtocol fields when pinUvAuthProtocols is not supported
-     * per CTAP 2.3 §6.1.2 Step 4 and §6.2.2 Step 2.
+     * per CTAP 2.3 §6.1.2 Step 2 and §6.2.2 Step 2.
      */
     private fun validatePinUvAuthFields(map: Map<*, *>, paramKey: Long, protocolKey: Long) {
         val rawParam = map[paramKey]
@@ -465,7 +465,7 @@ object CtapCodec {
                     2 -> readBytes(requireIntLength(value))
                     3 -> String(readBytes(requireIntLength(value)), Charsets.UTF_8)
                     4 -> {
-                        // Enforce CTAP 2.3 §8 maximum CBOR container nesting depth (4 levels for wire commands)
+                        // Enforce configured CBOR container nesting depth limit (CTAP 2.3 §8 & PXP v1.0 §5.2 require supporting at least 4 levels)
                         if (depth >= maxDepth) {
                             throw CtapCodecException(CtapStatus.ERR_INVALID_CBOR, "CBOR nesting depth exceeds limit of $maxDepth")
                         }

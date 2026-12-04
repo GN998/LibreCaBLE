@@ -6,7 +6,7 @@ import java.nio.ByteOrder
 object DomainDerivation {
     private val ASSIGNED_DOMAINS = listOf("cable.ua5v.com", "cable.auth.com")
 
-    // Expose known assigned domain count for CTAP 2.3 §11.5.1.1 QR code CBOR Key 2
+    // Expose known assigned domain count for CTAP 2.3 §11.5.1 & PXP v1.0 §5.3.1 QR code CBOR Key 2
     const val NUM_ASSIGNED_DOMAINS: Long = 2L
 
     // Cache the last derived tunnel domain as an atomic pair to avoid redundant SHA-256 and Base32 computations
@@ -33,7 +33,7 @@ object DomainDerivation {
             return ASSIGNED_DOMAINS.getOrNull(tunnelId)
         }
 
-        // CTAP 2.3 Hybrid Routing ID derivation algorithm (Little-Endian & specific prefix)
+        // Derive hashed tunnel server domain for IDs >= 256 per CTAP 2.3 §11.5.1.1.1 & PXP v1.0 §6.1.1
         val prefix = "caBLEv2 tunnel server domain".toByteArray(Charsets.US_ASCII)
         val buffer = ByteBuffer.allocate(prefix.size + 3).order(ByteOrder.LITTLE_ENDIAN)
         buffer.put(prefix)

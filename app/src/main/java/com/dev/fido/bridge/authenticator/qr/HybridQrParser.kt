@@ -25,14 +25,14 @@ object HybridQrParser {
             val cborMap = CtapCodec.SimpleCbor.read(cborBytes) as? Map<*, *> ?: return null
 
             // Query Long keys directly since SimpleCbor always deserializes unsigned integers as Long.
-            // Enforce exact 16-byte QR secret length per CTAP 2.3 §11.5.1.1 (publicKey is validated during SEC1 decompression).
+            // Enforce exact 16-byte QR secret length per CTAP 2.3 §11.5.1 & PXP v1.0 §5.3.1 (publicKey is validated during SEC1 decompression).
             val publicKey = cborMap[0L] as? ByteArray ?: return null
             val secret = (cborMap[1L] as? ByteArray)?.takeIf { it.size == 16 } ?: return null
 
-            // Enforce mandatory unsigned numAssignedDomains (Key 2) per CTAP 2.3 §11.5.1.1 & PXP v1.0 §5.3.1.
+            // Enforce mandatory unsigned numAssignedDomains (Key 2) per CTAP 2.3 §11.5.1 & PXP v1.0 §5.3.1.
             if ((cborMap[2L] as? Long)?.let { it >= 0L } != true) return null
 
-            // Extract optional epoch seconds (Key 3) and flow hint (Key 5) per CTAP 2.3 §11.5.1.1
+            // Extract optional epoch seconds (Key 3) and flow hint (Key 5, defaulting unknown or absent values to "ga") per CTAP 2.3 §11.5.1 & PXP v1.0 §5.3.1
             val timestampSeconds = (cborMap[3L] as? Long)?.takeIf { it > 0L }
             val operationHint = when (val rawHint = cborMap[5L]) {
                 is String -> rawHint
@@ -58,7 +58,7 @@ object HybridQrParser {
                     ?: return null
             }
 
-            // In CTAP 2.3 §11.5.1.1, QR CBOR Key 2 is numAssignedDomains, NOT the tunnel server ID.
+            // In CTAP 2.3 §11.5.1 & PXP v1.0 §5.3.1, QR CBOR Key 2 is numAssignedDomains, NOT the tunnel server ID.
             // Resolve tunnel server ID dynamically to support user runtime overrides alongside build-time defaults.
             val tunnelServerId = TunnelConfigManager.getEffectiveTunnelId()
 

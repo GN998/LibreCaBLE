@@ -361,8 +361,8 @@ class ClientQrPromptActivity : AppCompatActivity() {
                 val statusHex = "0x%02X".format(response.errorCode)
                 Log.w("ClientQrPrompt", "Authenticator returned CTAP error status: $statusHex")
                 val resultIntent = Intent()
+                // Map CTAP 2.3 §6 status codes to Android CredentialManager and W3C WebAuthn §5.1.3–5.1.4 exceptions
                 if (isCreateMode) {
-                    // Translate CTAP2 protocol errors back into standard WebAuthn DOMExceptions per W3C WebAuthn §6.3.2
                     val exc = when (response.errorCode) {
                         CtapStatus.ERR_OPERATION_DENIED -> CreateCredentialCancellationException("Operation denied on authenticator ($statusHex)")
                         CtapStatus.ERR_CREDENTIAL_EXCLUDED -> CreatePublicKeyCredentialDomException(InvalidStateError(), "Credential excluded ($statusHex)")

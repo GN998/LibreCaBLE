@@ -29,7 +29,7 @@ class TransportManager(
         private val CACHED_POST_HANDSHAKE_MSG: ByteArray by lazy {
             // Share canonical AuthenticatorInfo CBOR map to prevent capability drift between pre-flight and 0x04 GetInfo
             val getInfoBytes = CtapCodec.SimpleCbor.write(AuthenticatorInfo.toCborMap())
-            // Advertise only "ctap" support in Key 3 so clients do not send unimplemented typeJSON (0x03) Digital Credentials frames per CTAP 2.3 §11.5
+            // Advertise only "ctap" support in Key 3 so clients do not send unimplemented typeJSON (0x03) Digital Credentials frames per CTAP 2.3 §11.5.1.2 & §7.6.1 / PXP v1.0 §6.2 & §7.1
             val postHandshakeMap = mapOf(
                 1L to getInfoBytes,
                 3L to listOf("ctap")
@@ -229,7 +229,7 @@ class TransportManager(
                             }
                         }
                         0x00 -> {
-                            // Close session cleanly upon receiving client shutdown message (0x00) per CTAP 2.3 §11.5 / PXP §6.2
+                            // Close session cleanly upon receiving client shutdown message (0x00) per CTAP 2.3 §11.5.1.2 / PXP v1.0 §6.2
                             Log.d("TransportManager", "Received Shutdown message (0x00), closing channel.")
                             bleAdvertiser.stopAdvertising()
                             if (clearActiveSession(sourceChannel)) {

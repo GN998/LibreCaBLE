@@ -81,7 +81,7 @@ object CryptoHelper {
         encodeUncompressedPoint(pub.w.affineX, pub.w.affineY)
 
     /**
-     * Compress JCA ECPublicKey into a 33-byte SEC1 point (0x02/0x03 || X) for QR CBOR Key 0 per CTAP 2.3 §11.5.1.1.
+     * Compress JCA ECPublicKey into a 33-byte SEC1 point (0x02/0x03 || X) for QR CBOR Key 0 per CTAP 2.3 §11.5.1 & PXP v1.0 §5.3.1.
      */
     fun compressECKey(pub: ECPublicKey): ByteArray {
         val prefix: Byte = if (pub.w.affineY.testBit(0)) 0x03 else 0x02
@@ -187,7 +187,7 @@ object CryptoHelper {
         cipher.init(Cipher.DECRYPT_MODE, SecretKeySpec(aesKey, AES_ALGORITHM), IvParameterSpec(ByteArray(16)))
         val plaintext = cipher.doFinal(candidateServiceData, 0, 16)
 
-        // Reject advertisement if reserved flags byte (byte 0) is non-zero per CTAP 2.3 §11.5.1.1
+        // Reject advertisement if reserved flags byte (byte 0) is non-zero per CTAP 2.3 §11.5.1 & PXP v1.0 §5.4.1
         if (plaintext[0] != 0x00.toByte()) return null
 
         val nonce = plaintext.copyOfRange(1, 11)

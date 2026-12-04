@@ -55,7 +55,7 @@ object CtapMapper {
                 put("excludeCredentials", list.toJsonArray())
             }
 
-            // Enforce non-discoverable credential creation when "rk" is false or absent per CTAP 2.3 §6.1.2 Step 14 to avoid exhausting hardware security key storage slots
+            // Enforce non-discoverable credential creation when "rk" is false or absent per CTAP 2.3 §6.1.2 Step 5.5 & Step 18 to avoid exhausting hardware security key storage slots
             val rkRequired = req.options?.get("rk") ?: false
             val uvRequired = req.options?.get("uv")
             put("authenticatorSelection", JSONObject().apply {

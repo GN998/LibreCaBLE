@@ -28,7 +28,7 @@ object HybridQrGenerator {
 
     /**
      * Generate a fresh P-256 identity keypair, 16-byte QR secret, and digit-encoded FIDO:/ URI
-     * per CTAP 2.3 §11.5.1.1.
+     * per CTAP 2.3 §11.5.1 & PXP v1.0 §5.3.1.
      *
      * @param operationHint "ga" for getAssertion or "mc" for makeCredential.
      * @param supportBleL2cap Whether the local controller supports BLE Extended Advertising required to receive the L2CAP PSM suffix per PXP §5.4.1.
@@ -47,7 +47,7 @@ object HybridQrGenerator {
         // Advertise BLE L2CAP (1) alongside WebSockets (0) only when the controller supports extended advertising per PXP §5.3.1 & §5.4.1
         val supportedTransports = if (supportBleL2cap) listOf(0L, 1L) else listOf(0L)
 
-        // Construct canonical CBOR map for QR code payload per CTAP 2.3 §11.5.1.1 and PXP §5.3.1
+        // Construct canonical CBOR map for QR code payload per CTAP 2.3 §11.5.1 and PXP v1.0 §5.3.1
         val qrCborMap = mapOf<Long, Any>(
             0L to compressedPubKey,
             1L to qrSecret,
