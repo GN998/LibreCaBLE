@@ -29,19 +29,23 @@ import androidx.credentials.GetCredentialResponse
 import androidx.credentials.GetPublicKeyCredentialOption
 import androidx.credentials.PublicKeyCredential
 import androidx.credentials.exceptions.CreateCredentialCancellationException
-import androidx.credentials.exceptions.CreateCredentialCustomException
+import androidx.credentials.exceptions.CreateCredentialException
 import androidx.credentials.exceptions.CreateCredentialUnknownException
 import androidx.credentials.exceptions.GetCredentialCancellationException
-import androidx.credentials.exceptions.GetCredentialCustomException
+import androidx.credentials.exceptions.GetCredentialException
 import androidx.credentials.exceptions.GetCredentialUnknownException
 import androidx.credentials.exceptions.NoCredentialException
 import androidx.credentials.exceptions.domerrors.InvalidStateError
 import androidx.credentials.exceptions.domerrors.NotSupportedError
+import androidx.credentials.exceptions.domerrors.SecurityError
+import androidx.credentials.exceptions.domerrors.SyntaxError
 import androidx.credentials.exceptions.publickeycredential.CreatePublicKeyCredentialDomException
 import androidx.credentials.exceptions.publickeycredential.GetPublicKeyCredentialDomException
+import androidx.credentials.provider.CallingAppInfo
 import androidx.credentials.provider.PendingIntentHandler
 import com.dev.fido.bridge.client.ctap.ClientWebAuthnAssembler
 import com.dev.fido.bridge.client.ctap.PreparedClientCeremony
+import com.dev.fido.bridge.client.provider.BridgeCredentialProviderService
 import com.dev.fido.bridge.client.provider.PrivilegedAllowlist
 import com.dev.fido.bridge.client.qr.HybridQrGenerator
 import com.dev.fido.bridge.client.qr.QrBitmapRenderer
@@ -56,6 +60,7 @@ import com.dev.fido.bridge.core.ui.BridgeUiTheme.createBottomSheetBackground
 import com.dev.fido.bridge.core.ui.BridgeUiTheme.createSheetStatusTextView
 import com.dev.fido.bridge.core.ui.BridgeUiTheme.createSheetTitleTextView
 import com.dev.fido.bridge.core.ui.BridgeUiTheme.dp
+import org.json.JSONException
 
 /**
  * Translucent bottom-sheet Activity invoked by Android CredentialManager when the user selects
@@ -84,6 +89,10 @@ class ClientQrPromptActivity : AppCompatActivity() {
         window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         setTranslucent(true)
         supportActionBar?.hide()
+
+        // Resolve ceremony mode upfront so early permission, Bluetooth, or scrim exits bind the matching exception type
+        isCreateMode = intent?.action == BridgeCredentialProviderService.ACTION_CLIENT_CREATE_PASSKEY ||
+            intent?.let { PendingIntentHandler.retrieveProviderCreateCredentialRequest(it) } != null
 
         serviceIntent = Intent(this, BridgeForegroundService::class.java)
         transportManager = ClientTransportManager(
@@ -229,9 +238,33 @@ class ClientQrPromptActivity : AppCompatActivity() {
 
         val prepared = try {
             extractAndPrepareCeremony()
+        } catch (e: CreateCredentialException) {
+            Log.w("ClientQrPrompt", "Rejected CreateCredential request: ${e.message}")
+            finishWithException({ e }, { GetCredentialUnknownException(e.message) })
+            return
+        } catch (e: GetCredentialException) {
+            Log.w("ClientQrPrompt", "Rejected GetCredential request: ${e.message}")
+            finishWithException({ CreateCredentialUnknownException(e.message) }, { e })
+            return
+        } catch (e: SecurityException) {
+            Log.w("ClientQrPrompt", "Rejected untrusted caller origin: ${e.message}")
+            val msg = e.message ?: "Untrusted caller origin"
+            finishWithException(
+                { CreatePublicKeyCredentialDomException(SecurityError(), msg) },
+                { GetPublicKeyCredentialDomException(SecurityError(), msg) }
+            )
+            return
         } catch (e: Exception) {
-            Log.e("ClientQrPrompt", "Failed to parse CredentialProvider request", e)
-            failCeremony(e.message ?: "Invalid WebAuthn request")
+            // Redact raw JSONTokener input from unstripped release logs to avoid leaking WebAuthn PII
+            Log.w("ClientQrPrompt", "Failed to parse CredentialProvider request (${e.javaClass.simpleName})")
+            if (e is JSONException || e is IllegalArgumentException) {
+                finishWithException(
+                    { CreatePublicKeyCredentialDomException(SyntaxError(), "Invalid WebAuthn request options") },
+                    { GetPublicKeyCredentialDomException(SyntaxError(), "Invalid WebAuthn request options") }
+                )
+            } else {
+                failCeremony("Invalid WebAuthn request")
+            }
             return
         }
 
@@ -286,7 +319,7 @@ class ClientQrPromptActivity : AppCompatActivity() {
                 .filterIsInstance<GetPublicKeyCredentialOption>()
                 .firstOrNull() ?: return null
 
-            val origin = PrivilegedAllowlist.resolveOrigin(this, getReq.callingAppInfo)
+            val origin = resolveCallerOrigin(getReq.callingAppInfo)
             val isPrivileged = getReq.callingAppInfo.isOriginPopulated()
 
             // Honor external clientDataHash exclusively for allowlisted privileged callers per Android CredentialProvider spec
@@ -303,7 +336,7 @@ class ClientQrPromptActivity : AppCompatActivity() {
             isCreateMode = true
             val pubKeyCreate = createReq.callingRequest as? CreatePublicKeyCredentialRequest ?: return null
 
-            val origin = PrivilegedAllowlist.resolveOrigin(this, createReq.callingAppInfo)
+            val origin = resolveCallerOrigin(createReq.callingAppInfo)
             val isPrivileged = createReq.callingAppInfo.isOriginPopulated()
 
             // Honor external clientDataHash exclusively for allowlisted privileged callers per Android CredentialProvider spec
@@ -316,6 +349,13 @@ class ClientQrPromptActivity : AppCompatActivity() {
         }
 
         return null
+    }
+
+    // Isolate allowlist and APK-signer resolution failures from requestJson parsing errors so untrusted callers map to SecurityError
+    private fun resolveCallerOrigin(callingAppInfo: CallingAppInfo): String = try {
+        PrivilegedAllowlist.resolveOrigin(this, callingAppInfo)
+    } catch (e: Exception) {
+        throw SecurityException(e.message ?: "Untrusted caller origin", e)
     }
 
     private fun handleCtapResponse(prepared: PreparedClientCeremony, response: Ctap2Response) {
@@ -360,65 +400,56 @@ class ClientQrPromptActivity : AppCompatActivity() {
             is Ctap2Response.ErrorResponse -> {
                 val statusHex = "0x%02X".format(response.errorCode)
                 Log.w("ClientQrPrompt", "Authenticator returned CTAP error status: $statusHex")
-                val resultIntent = Intent()
-                // Map CTAP 2.3 §6 status codes to Android CredentialManager and W3C WebAuthn §5.1.3–5.1.4 exceptions
-                if (isCreateMode) {
-                    val exc = when (response.errorCode) {
-                        CtapStatus.ERR_OPERATION_DENIED -> CreateCredentialCancellationException("Operation denied on authenticator ($statusHex)")
-                        CtapStatus.ERR_CREDENTIAL_EXCLUDED -> CreatePublicKeyCredentialDomException(InvalidStateError(), "Credential excluded ($statusHex)")
-                        CtapStatus.ERR_UNSUPPORTED_ALGORITHM -> CreatePublicKeyCredentialDomException(NotSupportedError(), "Unsupported algorithm ($statusHex)")
-                        else -> CreateCredentialUnknownException("Authenticator returned CTAP error $statusHex")
+                // Translate CTAP2 protocol errors back into standard WebAuthn DOMExceptions per W3C WebAuthn §6.3.2
+                finishWithException(
+                    createException = {
+                        when (response.errorCode) {
+                            CtapStatus.ERR_OPERATION_DENIED -> CreateCredentialCancellationException("Operation denied on authenticator ($statusHex)")
+                            CtapStatus.ERR_CREDENTIAL_EXCLUDED -> CreatePublicKeyCredentialDomException(InvalidStateError(), "Credential excluded ($statusHex)")
+                            CtapStatus.ERR_UNSUPPORTED_ALGORITHM -> CreatePublicKeyCredentialDomException(NotSupportedError(), "Unsupported algorithm ($statusHex)")
+                            else -> CreateCredentialUnknownException("Authenticator returned CTAP error $statusHex")
+                        }
+                    },
+                    getException = {
+                        when (response.errorCode) {
+                            CtapStatus.ERR_NO_CREDENTIALS -> NoCredentialException("No matching credentials on authenticator")
+                            CtapStatus.ERR_OPERATION_DENIED -> GetCredentialCancellationException("Operation denied on authenticator ($statusHex)")
+                            CtapStatus.ERR_UNSUPPORTED_ALGORITHM -> GetPublicKeyCredentialDomException(NotSupportedError(), "Unsupported algorithm ($statusHex)")
+                            else -> GetCredentialUnknownException("Authenticator returned CTAP error $statusHex")
+                        }
                     }
-                    PendingIntentHandler.setCreateCredentialException(resultIntent, exc)
-                } else {
-                    val exc = when (response.errorCode) {
-                        CtapStatus.ERR_NO_CREDENTIALS -> NoCredentialException("No matching credentials on authenticator")
-                        CtapStatus.ERR_OPERATION_DENIED -> GetCredentialCancellationException("Operation denied on authenticator ($statusHex)")
-                        CtapStatus.ERR_UNSUPPORTED_ALGORITHM -> GetPublicKeyCredentialDomException(NotSupportedError(), "Unsupported algorithm ($statusHex)")
-                        else -> GetCredentialUnknownException("Authenticator returned CTAP error $statusHex")
-                    }
-                    PendingIntentHandler.setGetCredentialException(resultIntent, exc)
-                }
-                setResult(RESULT_OK, resultIntent)
-                finish()
+                )
             }
             else -> failCeremony("Unexpected CTAP response type")
         }
     }
 
     private fun cancelCeremony() {
-        transportManager.stopSession()
-        stopService(serviceIntent)
-        val resultIntent = Intent()
-        if (isCreateMode) {
-            PendingIntentHandler.setCreateCredentialException(
-                resultIntent,
-                CreateCredentialCancellationException("User dismissed QR code prompt")
-            )
-        } else {
-            PendingIntentHandler.setGetCredentialException(
-                resultIntent,
-                GetCredentialCancellationException("User dismissed QR code prompt")
-            )
-        }
-        setResult(RESULT_OK, resultIntent)
-        finish()
+        finishWithException(
+            createException = { CreateCredentialCancellationException("User dismissed QR code prompt") },
+            getException = { GetCredentialCancellationException("User dismissed QR code prompt") }
+        )
     }
 
     private fun failCeremony(message: String) {
+        // Report standard UnknownException instead of CustomException reserved for custom credential SDKs
+        finishWithException(
+            createException = { CreateCredentialUnknownException(message) },
+            getException = { GetCredentialUnknownException(message) }
+        )
+    }
+
+    private fun finishWithException(
+        createException: () -> CreateCredentialException,
+        getException: () -> GetCredentialException
+    ) {
         transportManager.stopSession()
         stopService(serviceIntent)
         val resultIntent = Intent()
         if (isCreateMode) {
-            PendingIntentHandler.setCreateCredentialException(
-                resultIntent,
-                CreateCredentialCustomException("com.dev.fido.bridge.CLIENT_ERROR", message)
-            )
+            PendingIntentHandler.setCreateCredentialException(resultIntent, createException())
         } else {
-            PendingIntentHandler.setGetCredentialException(
-                resultIntent,
-                GetCredentialCustomException("com.dev.fido.bridge.CLIENT_ERROR", message)
-            )
+            PendingIntentHandler.setGetCredentialException(resultIntent, getException())
         }
         setResult(RESULT_OK, resultIntent)
         finish()
