@@ -29,17 +29,18 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v6
 
-      - name: Set up JDK 17
+      - name: Set up JDK 21
         uses: actions/setup-java@v5
         with:
-          java-version: '17'
+          java-version: '21'
           distribution: 'temurin'
 
       - name: Setup Gradle
+        # Pin setup-gradle to v5 to stay on MIT-licensed caching without v6 proprietary terms
         uses: gradle/actions/setup-gradle@v5
         with:
-          # Provision Gradle 9.4.1 required by AGP 9.2.1 and API 37
-          gradle-version: '9.4.1'
+          # Provision Gradle 9.9.3 explicitly on PATH since wrapper scripts are omitted from the repository
+          gradle-version: '9.9.3'
 
       - name: Verify Compilation, R8 Minification & Lint
         env:
@@ -47,4 +48,4 @@ jobs:
           CUSTOM_TUNNEL_ID: '0'
         run: |
           # Validate release compilation, R8 rules, and fatal lint in a single variant pass without packaging an APK
-          gradle :app:minifyReleaseWithR8 :app:lintVitalRelease --stacktrace --parallel --no-daemon
+          gradle :app:minifyReleaseWithR8 :app:lintVitalRelease --stacktrace --no-daemon

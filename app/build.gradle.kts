@@ -1,4 +1,3 @@
-import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 import java.util.Properties
 
 plugins {
@@ -68,7 +67,6 @@ android {
         versionCode = 20
         versionName = "1.7.0"
 
-        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         buildConfigField("int", "TUNNEL_ID", "$tunnelId")
     }
 
@@ -88,6 +86,7 @@ android {
     }
 
     compileOptions {
+        // Keep Java 17 bytecode target; AGP 9+ built-in Kotlin aligns jvmTarget automatically
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
@@ -98,23 +97,16 @@ android {
     }
 }
 
-// Configure Kotlin bytecode target using the modern compilerOptions DSL
-kotlin {
-    compilerOptions {
-        jvmTarget.set(JvmTarget.JVM_17)
-    }
-}
-
 dependencies {
     implementation("androidx.core:core:1.19.1")
-    implementation("androidx.appcompat:appcompat:1.7.1")
+    implementation("androidx.appcompat:appcompat:1.8.0")
 
     // Android 14+ CredentialManager (Core API)
     // Omit legacy credentials-play-services-auth dependency to prevent unwanted GMS permissions
     implementation("androidx.credentials:credentials:1.3.0")
 
     // Coroutines & WebSockets
-    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0")
     // Use OkHttp 5.x for native RFC 8305 Happy Eyeballs (fastFallback) dual-stack route racing
     // while retaining the eMudhra intermediate CA blocklist on AOSP devices
     implementation("com.squareup.okhttp3:okhttp:5.5.1")
