@@ -182,8 +182,14 @@ class ClientTransportManager(
                     onStatusUpdate?.invoke("Connected")
                 } else if (awaitingPostHandshake.compareAndSet(true, false)) {
                     val postHandshakeBytes = noiseSession.decrypt(frame)
-                    val postMap = CtapCodec.SimpleCbor.read(postHandshakeBytes, strict = false) as? Map<*, *>
-                        ?: throw IllegalArgumentException("Invalid post-handshake CBOR map")
+                    // Enforce canonical CBOR and verify peer "ctap" feature support (defaulting absent Key 3 to ["ctap"]) per CTAP 2.3 §11.5.1.2 & §7.6.1
+                    val postMap = CtapCodec.SimpleCbor.read(postHandshakeBytes) as? Map<*, *>
+                         ?: throw IllegalArgumentException("Invalid post-handshake CBOR map")
+                    val features = postMap[3L]?.let { raw ->
+                        (raw as? List<*>)?.takeIf { list -> list.all { it is String } }
+                            ?: throw IllegalArgumentException("Invalid post-handshake supported features (key 3)")
+                    }
+                    require(features == null || "ctap" in features) { "Peer does not support CTAP over hybrid transport" }
                     val getInfoBytes = postMap[1L] as? ByteArray
                         ?: throw IllegalArgumentException("Post-handshake message missing getInfo (key 1)")
 
@@ -195,7 +201,6 @@ class ClientTransportManager(
                     onStatusUpdate?.invoke("Verify on other device...")
                 } else {
                     val decrypted = noiseSession.decrypt(frame)
-                    require(decrypted.isNotEmpty()) { "Empty transport frame is a protocol error" }
 
                     when (val msgType = decrypted[0].toInt() and 0xFF) {
                         0x01 -> {
@@ -212,7 +217,9 @@ class ClientTransportManager(
                             }
                         }
                         0x02 -> {
-                            // typeUpdate (linking metadata from authenticator); ignore in stateless QR mode per PXP §6.2
+                            // Validate canonical CBOR map framing on optional update messages while ignoring linking data in stateless mode per PXP §6.2
+                            val updateCbor = decrypted.copyOfRange(1, decrypted.size)
+                            require(CtapCodec.SimpleCbor.read(updateCbor) is Map<*, *>) { "Update frame must contain a canonical CBOR map" }
                             Log.d("ClientTransport", "Ignored optional typeUpdate (0x02) frame")
                         }
                         else -> {

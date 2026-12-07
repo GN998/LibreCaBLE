@@ -373,8 +373,8 @@ class NoiseCrypter(private val rKey: ByteArray, private val wKey: ByteArray) {
     private fun unpad(padded: ByteArray): ByteArray? {
         if (padded.isEmpty()) return null
         val padLen = (padded[padded.lastIndex].toInt() and 0xFF) + 1
-        // Allow padding up to 256 bytes per PXP v1.0 §6.2 while rejecting out-of-bounds lengths
-        if (padLen > padded.size) return null
+        // Reject out-of-bounds padding and 0-byte unpadded payloads per CTAP 2.3 §11.5.1.2 / PXP v1.0 §6.2
+        if (padLen >= padded.size) return null
         val dataLen = padded.size - padLen
         return padded.copyOfRange(0, dataLen)
     }

@@ -151,9 +151,6 @@ class TransportManager(
                 if (activeChannel !== sourceChannel) return
                 try {
                     val decrypted = sessionNoise.decrypt(encryptedFrame)
-                    // Treat empty post-handshake frames as a protocol error per CTAP 2.3 §11.5.1.2
-                    require(decrypted.isNotEmpty()) { "Empty transport frame is a protocol error" }
-
                     val frameType = decrypted[0].toInt() and 0xFF
                     when (frameType) {
                         0x01 -> {
@@ -229,7 +226,8 @@ class TransportManager(
                             }
                         }
                         0x00 -> {
-                            // Close session cleanly upon receiving client shutdown message (0x00) per CTAP 2.3 §11.5.1.2 / PXP v1.0 §6.2
+                            // Enforce 1-byte shutdown message format before closing cleanly per CTAP 2.3 §11.5.1.2 / PXP v1.0 §6.2
+                            require(decrypted.size == 1) { "Shutdown frame must be 1 byte, got ${decrypted.size}" }
                             Log.d("TransportManager", "Received Shutdown message (0x00), closing channel.")
                             bleAdvertiser.stopAdvertising()
                             if (clearActiveSession(sourceChannel)) {
@@ -241,7 +239,16 @@ class TransportManager(
                                 onSessionTerminated?.invoke()
                             }
                         }
-                        else -> Log.d("TransportManager", "Received Unknown Frame Type: 0x${frameType.toString(16)}")
+                        0x02 -> {
+                            // Validate canonical CBOR map framing on optional update messages while ignoring linking data in stateless mode per PXP v1.0 §6.2
+                            val updateCbor = decrypted.copyOfRange(1, decrypted.size)
+                            require(CtapCodec.SimpleCbor.read(updateCbor) is Map<*, *>) { "Update frame must contain a canonical CBOR map" }
+                            Log.d("TransportManager", "Ignored optional typeUpdate (0x02) frame")
+                        }
+                        else -> {
+                            // Abort session on unadvertised typeJSON (0x03) or unknown PXP frame types per CTAP 2.3 §11.5.1.2 / PXP v1.0 §6.2
+                            throw IllegalArgumentException("Unsupported hybrid frame type: 0x${"%02X".format(frameType)}")
+                        }
                     }
                 } catch (e: Exception) {
                     val msg = "Error: ${e.message}"
