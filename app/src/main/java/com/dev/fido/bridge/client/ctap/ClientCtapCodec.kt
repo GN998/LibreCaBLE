@@ -17,6 +17,13 @@ import com.dev.fido.bridge.core.security.CryptoUtils
  */
 object ClientCtapCodec {
 
+    data class NegotiatedCommand(
+        val payload: ByteArray,
+        val requireUv: Boolean = false,
+        val effectiveRk: Boolean = false,
+        val peerTransports: List<String> = listOf("hybrid")
+    )
+
     private fun decodeGetInfoMap(getInfoBytes: ByteArray): Map<*, *>? = runCatching {
         val cborSlice = if (getInfoBytes.isNotEmpty() && getInfoBytes[0] == CtapStatus.SUCCESS) {
             getInfoBytes.copyOfRange(1, getInfoBytes.size)
@@ -27,37 +34,34 @@ object ClientCtapCodec {
     }.getOrNull()
 
     /**
-     * Negotiate peer built-in UV (key 4) and hybrid PRF extension (key 2) capabilities in a single
-     * GetInfo CBOR pass before encoding the outbound CTAP2 command per CTAP 2.3 §6.4.
+     * Negotiate peer rk/uv options (key 4), PRF extension (key 2), and transports (key 9) in a single
+     * GetInfo CBOR pass and serialize the outbound CTAP2 command per CTAP 2.3 §6.1.1, §6.2.1 & §6.4.
      */
-    fun encodeRequest(request: Ctap2Request, getInfoBytes: ByteArray): ByteArray {
+    fun encodeRequest(request: Ctap2Request, getInfoBytes: ByteArray): NegotiatedCommand {
         val infoMap = decodeGetInfoMap(getInfoBytes)
-        val supportsBuiltInUv = (infoMap?.get(4L) as? Map<*, *>)?.get("uv") == true
+        val optionsInfo = infoMap?.get(4L) as? Map<*, *>
+        val supportsRk = optionsInfo?.get("rk") == true
+        val supportsBuiltInUv = optionsInfo?.get("uv") == true
         val supportsPrf = (infoMap?.get(2L) as? List<*>)?.contains("prf") == true
-        return encodeRequest(
-            request = request,
-            authenticatorSupportsBuiltInUv = supportsBuiltInUv,
-            authenticatorSupportsPrf = supportsPrf
-        )
-    }
+        val peerTransports = buildSet {
+            add("hybrid")
+            (infoMap?.get(9L) as? List<*>)?.forEach { item ->
+                (item as? String)?.takeIf { it.isNotEmpty() }?.let(::add)
+            }
+        }.sorted()
 
-    /**
-     * Serialize a [Ctap2Request] into a wire command byte + canonical CBOR map.
-     * Strip unadvertised "uv" and "prf" parameters per CTAP 2.3 §6.1.1 / §6.2.2 / §8 so authenticators
-     * without PRF support do not reject 5-level evalByCredential CBOR maps with ERR_INVALID_CBOR.
-     */
-    fun encodeRequest(
-        request: Ctap2Request,
-        authenticatorSupportsBuiltInUv: Boolean = true,
-        authenticatorSupportsPrf: Boolean = true
-    ): ByteArray {
         return when (request) {
-            is Ctap2Request.GetInfo -> byteArrayOf(0x04)
-            is Ctap2Request.Selection -> byteArrayOf(0x0B)
+            is Ctap2Request.GetInfo -> NegotiatedCommand(byteArrayOf(0x04))
+            is Ctap2Request.Selection -> NegotiatedCommand(byteArrayOf(0x0B))
             is Ctap2Request.MakeCredential -> {
-                val filteredOptions = request.options?.filterKeys { key ->
-                    key != "uv" || authenticatorSupportsBuiltInUv
+                if (request.residentKey == "required" && !supportsRk) {
+                    throw CtapCodecException(CtapStatus.ERR_UNSUPPORTED_OPTION, "Authenticator does not support discoverable credentials")
                 }
+                if (request.userVerification == "required" && !supportsBuiltInUv) {
+                    throw CtapCodecException(CtapStatus.ERR_UNSUPPORTED_OPTION, "Authenticator does not support built-in user verification")
+                }
+                val effectiveRk = supportsRk && (request.residentKey == "required" || request.residentKey == "preferred")
+                val effectiveUv = supportsBuiltInUv && (request.userVerification == "required" || request.userVerification == "preferred")
                 val map = buildMap<Long, Any> {
                     put(1L, request.clientDataHash)
                     put(2L, buildMap<String, Any> {
@@ -75,16 +79,28 @@ object ClientCtapCodec {
                     }
                     // Preserve empty {"prf": {}} maps when the peer advertises PRF so RPs without immediate
                     // registration eval salts still trigger hmac-secret creation per WebAuthn Level 3 §10.1.4.
-                    if (request.prf != null && authenticatorSupportsPrf) {
+                    if (request.prf != null && supportsPrf) {
                         put(6L, mapOf("prf" to request.prf.toCborMap()))
                     }
-                    filteredOptions?.takeIf { it.isNotEmpty() }?.let { opts ->
-                        put(7L, opts)
+                    val optionsMap = buildMap<String, Boolean> {
+                        if (effectiveRk) put("rk", true)
+                        if (effectiveUv) put("uv", true)
+                    }
+                    if (optionsMap.isNotEmpty()) {
+                        put(7L, optionsMap)
                     }
                 }
-                byteArrayOf(0x01) + CtapCodec.SimpleCbor.write(map)
+                NegotiatedCommand(
+                    payload = byteArrayOf(0x01) + CtapCodec.SimpleCbor.write(map),
+                    requireUv = request.userVerification == "required",
+                    effectiveRk = effectiveRk,
+                    peerTransports = peerTransports
+                )
             }
             is Ctap2Request.GetAssertion -> {
+                if (request.userVerification == "required" && !supportsBuiltInUv) {
+                    throw CtapCodecException(CtapStatus.ERR_UNSUPPORTED_OPTION, "Authenticator does not support built-in user verification")
+                }
                 val map = buildMap<Long, Any> {
                     put(1L, request.rpId)
                     put(2L, request.clientDataHash)
@@ -92,7 +108,7 @@ object ClientCtapCodec {
                         put(3L, list.map { it.toCborMap() })
                     }
                     // Omit PRF extension when unadvertised in peer GetInfo to avoid 5-level CBOR depth rejections
-                    if (authenticatorSupportsPrf) {
+                    if (supportsPrf) {
                         request.prf?.toCborMap()?.takeIf { it.isNotEmpty() }?.let { prfCbor ->
                             put(4L, mapOf("prf" to prfCbor))
                         }
@@ -100,7 +116,7 @@ object ClientCtapCodec {
                     val optionsMap = buildMap<String, Boolean> {
                         if (!request.userPresence) put("up", false)
                         val wantsUv = request.userVerification == "required" || request.userVerification == "preferred"
-                        if (wantsUv && authenticatorSupportsBuiltInUv) {
+                        if (wantsUv && supportsBuiltInUv) {
                             put("uv", true)
                         }
                     }
@@ -108,7 +124,10 @@ object ClientCtapCodec {
                         put(5L, optionsMap)
                     }
                 }
-                byteArrayOf(0x02) + CtapCodec.SimpleCbor.write(map)
+                NegotiatedCommand(
+                    payload = byteArrayOf(0x02) + CtapCodec.SimpleCbor.write(map),
+                    requireUv = request.userVerification == "required"
+                )
             }
         }
     }
@@ -140,7 +159,11 @@ object ClientCtapCodec {
      * Decode a raw CTAP2 response payload (1-byte status code followed by optional CBOR map)
      * given the originating [commandByte] (0x01 MakeCredential, 0x02 GetAssertion, or 0x0B Selection).
      */
-    fun decodeResponse(commandByte: Byte, rawResponse: ByteArray): Ctap2Response {
+    fun decodeResponse(
+        commandByte: Byte,
+        rawResponse: ByteArray,
+        negotiated: NegotiatedCommand? = null
+    ): Ctap2Response {
         if (rawResponse.isEmpty()) {
             throw CtapCodecException(CtapStatus.ERR_INVALID_CBOR, "Empty CTAP response payload")
         }
@@ -168,11 +191,16 @@ object ClientCtapCodec {
                 if (authData.size < 55 || (authData[32].toInt() and 0x40) == 0) {
                     throw CtapCodecException(CtapStatus.ERR_INVALID_CBOR, "Invalid MakeCredential authData")
                 }
+                if (negotiated?.requireUv == true && (authData[32].toInt() and 0x04) == 0) {
+                    throw CtapCodecException(CtapStatus.ERR_UNSUPPORTED_OPTION, "Required UV flag missing in MakeCredential authData")
+                }
                 Ctap2Response.MakeCredentialResponse(
                     fmt = map.requireField(1L, "MakeCredential.fmt"),
                     authData = authData,
                     attStmt = map.requireField(3L, "MakeCredential.attStmt"),
-                    prf = CtapCodec.decodePrfExtensionOutput(map[6L])
+                    prf = CtapCodec.decodePrfExtensionOutput(map[6L]),
+                    transports = negotiated?.peerTransports ?: listOf("hybrid"),
+                    rk = negotiated?.effectiveRk == true
                 )
             }
             0x02.toByte() -> {
@@ -183,6 +211,9 @@ object ClientCtapCodec {
                 // Enforce minimum 37-byte authData and non-empty signature per WebAuthn §6.1 & CTAP 2.3 §6.2
                 if (authData.size < 37 || signature.isEmpty()) {
                     throw CtapCodecException(CtapStatus.ERR_INVALID_CBOR, "Invalid GetAssertion authData or signature")
+                }
+                if (negotiated?.requireUv == true && (authData[32].toInt() and 0x04) == 0) {
+                    throw CtapCodecException(CtapStatus.ERR_UNSUPPORTED_OPTION, "Required UV flag missing in GetAssertion authData")
                 }
                 val userMap = map[4L] as? Map<*, *>
                 val userHandle = userMap?.get("id") as? ByteArray

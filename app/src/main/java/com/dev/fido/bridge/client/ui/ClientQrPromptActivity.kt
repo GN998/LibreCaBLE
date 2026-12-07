@@ -35,7 +35,9 @@ import androidx.credentials.exceptions.GetCredentialCancellationException
 import androidx.credentials.exceptions.GetCredentialCustomException
 import androidx.credentials.exceptions.GetCredentialUnknownException
 import androidx.credentials.exceptions.NoCredentialException
+import androidx.credentials.exceptions.domerrors.ConstraintError
 import androidx.credentials.exceptions.domerrors.InvalidStateError
+import androidx.credentials.exceptions.domerrors.NotAllowedError
 import androidx.credentials.exceptions.domerrors.NotSupportedError
 import androidx.credentials.exceptions.publickeycredential.CreatePublicKeyCredentialDomException
 import androidx.credentials.exceptions.publickeycredential.GetPublicKeyCredentialDomException
@@ -340,13 +342,11 @@ class ClientQrPromptActivity : AppCompatActivity() {
             }
             is Ctap2Response.MakeCredentialResponse -> {
                 val makeCredReq = prepared.ctapRequest as? Ctap2Request.MakeCredential
-                val isDiscoverableKey = makeCredReq?.options?.get("rk") == true
                 val responseJson = ClientWebAuthnAssembler.buildMakeCredentialResponseJson(
                     response = response,
                     clientDataJsonBytes = prepared.clientDataJsonBytes,
                     attestationPreference = prepared.attestationPreference,
                     credPropsRequested = prepared.credPropsRequested,
-                    isDiscoverableKey = isDiscoverableKey,
                     prfRequested = makeCredReq?.prf != null
                 )
                 val resultIntent = Intent()
@@ -361,12 +361,14 @@ class ClientQrPromptActivity : AppCompatActivity() {
                 val statusHex = "0x%02X".format(response.errorCode)
                 Log.w("ClientQrPrompt", "Authenticator returned CTAP error status: $statusHex")
                 val resultIntent = Intent()
-                // Map CTAP 2.3 §6 status codes to Android CredentialManager and W3C WebAuthn §5.1.3–5.1.4 exceptions
+                // Map CTAP 2.3 §6 status codes to W3C WebAuthn Level 3 §5.1.3–5.1.4 DOM exceptions
+                // (reserve NotSupportedError strictly for 0x26 algorithm mismatch; map 0x2B rk/uv constraint failures to ConstraintError on create and NotAllowedError on get)
                 if (isCreateMode) {
                     val exc = when (response.errorCode) {
                         CtapStatus.ERR_OPERATION_DENIED -> CreateCredentialCancellationException("Operation denied on authenticator ($statusHex)")
                         CtapStatus.ERR_CREDENTIAL_EXCLUDED -> CreatePublicKeyCredentialDomException(InvalidStateError(), "Credential excluded ($statusHex)")
                         CtapStatus.ERR_UNSUPPORTED_ALGORITHM -> CreatePublicKeyCredentialDomException(NotSupportedError(), "Unsupported algorithm ($statusHex)")
+                        CtapStatus.ERR_UNSUPPORTED_OPTION -> CreatePublicKeyCredentialDomException(ConstraintError(), "Unsupported authenticator option ($statusHex)")
                         else -> CreateCredentialUnknownException("Authenticator returned CTAP error $statusHex")
                     }
                     PendingIntentHandler.setCreateCredentialException(resultIntent, exc)
@@ -375,6 +377,7 @@ class ClientQrPromptActivity : AppCompatActivity() {
                         CtapStatus.ERR_NO_CREDENTIALS -> NoCredentialException("No matching credentials on authenticator")
                         CtapStatus.ERR_OPERATION_DENIED -> GetCredentialCancellationException("Operation denied on authenticator ($statusHex)")
                         CtapStatus.ERR_UNSUPPORTED_ALGORITHM -> GetPublicKeyCredentialDomException(NotSupportedError(), "Unsupported algorithm ($statusHex)")
+                        CtapStatus.ERR_UNSUPPORTED_OPTION -> GetPublicKeyCredentialDomException(NotAllowedError(), "Required user verification unavailable ($statusHex)")
                         else -> GetCredentialUnknownException("Authenticator returned CTAP error $statusHex")
                     }
                     PendingIntentHandler.setGetCredentialException(resultIntent, exc)

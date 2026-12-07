@@ -49,7 +49,10 @@ sealed class Ctap2Request {
         val pubKeyCredParams: List<Map<String, Any>>,
         val excludeList: List<CredentialDescriptor>? = null,
         val options: Map<String, Boolean>? = null,
-        val prf: PrfExtensionInput? = null
+        val prf: PrfExtensionInput? = null,
+        // Preserve WebAuthn tri-state requirements until peer GetInfo capability negotiation per CTAP 2.3 §6.1.1
+        val residentKey: String = "discouraged",
+        val userVerification: String = "preferred"
     ) : Ctap2Request()
 }
 
@@ -87,7 +90,9 @@ sealed class Ctap2Response {
         val fmt: String,
         val authData: ByteArray,
         val attStmt: Map<*, *>,
-        val prf: PrfExtensionOutput? = null
+        val prf: PrfExtensionOutput? = null,
+        val transports: List<String> = listOf("hybrid"),
+        val rk: Boolean = false
     ) : Ctap2Response()
 
     data class ErrorResponse(val errorCode: Byte) : Ctap2Response()

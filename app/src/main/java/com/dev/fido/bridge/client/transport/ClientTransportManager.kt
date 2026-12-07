@@ -8,8 +8,10 @@ import com.dev.fido.bridge.client.transport.ble.HybridBleScanner
 import com.dev.fido.bridge.client.transport.noise.ClientNoiseSession
 import com.dev.fido.bridge.client.transport.websocket.ClientTunnelWebsocket
 import com.dev.fido.bridge.core.ctap.codec.CtapCodec
+import com.dev.fido.bridge.core.ctap.codec.CtapCodecException
 import com.dev.fido.bridge.core.ctap.model.Ctap2Request
 import com.dev.fido.bridge.core.ctap.model.Ctap2Response
+import com.dev.fido.bridge.core.ctap.model.CtapStatus
 import com.dev.fido.bridge.core.security.DomainDerivation
 import com.dev.fido.bridge.core.transport.PxpDataChannel
 import com.dev.fido.bridge.core.transport.noise.CryptoHelper
@@ -22,6 +24,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 
 class ClientTransportManager(
     private val bleScanner: HybridBleScanner
@@ -59,7 +62,7 @@ class ClientTransportManager(
     /**
      * Start a QR-initiated client transaction: scan for the authenticator's BLE EID advertisement,
      * connect over BLE L2CAP CoC (or fallback to the authenticator-selected WebSocket tunnel domain),
-     * complete the Noise KNpsk0 initiator handshake, negotiate UV and PRF capabilities from Post-Handshake GetInfo,
+     * complete the Noise KNpsk0 initiator handshake, negotiate rk/uv/PRF/transports from Post-Handshake GetInfo,
      * and exchange the CTAP2 command/response per PXP §6.1-6.2.
      */
     @Synchronized
@@ -151,6 +154,7 @@ class ClientTransportManager(
         )
         val awaitingPostHandshake = AtomicBoolean(true)
         val completed = AtomicBoolean(false)
+        val negotiatedCommand = AtomicReference<ClientCtapCodec.NegotiatedCommand?>(null)
         val commandByte: Byte = when (ctapRequest) {
             is Ctap2Request.MakeCredential -> 0x01
             is Ctap2Request.GetAssertion -> 0x02
@@ -168,6 +172,7 @@ class ClientTransportManager(
             if (activeChannel === sourceChannel) {
                 // Build a fresh KNpsk0 ClientHello per connection attempt so fallback channels never reuse mutated handshake state
                 awaitingPostHandshake.set(true)
+                negotiatedCommand.set(null)
                 val clientHello = noiseSession.startHandshakeAndBuildClientHello(psk)
                 sourceChannel.sendFrame(clientHello)
             }
@@ -184,7 +189,7 @@ class ClientTransportManager(
                     val postHandshakeBytes = noiseSession.decrypt(frame)
                     // Enforce canonical CBOR and verify peer "ctap" feature support (defaulting absent Key 3 to ["ctap"]) per CTAP 2.3 §11.5.1.2 & §7.6.1
                     val postMap = CtapCodec.SimpleCbor.read(postHandshakeBytes) as? Map<*, *>
-                         ?: throw IllegalArgumentException("Invalid post-handshake CBOR map")
+                        ?: throw IllegalArgumentException("Invalid post-handshake CBOR map")
                     val features = postMap[3L]?.let { raw ->
                         (raw as? List<*>)?.takeIf { list -> list.all { it is String } }
                             ?: throw IllegalArgumentException("Invalid post-handshake supported features (key 3)")
@@ -193,11 +198,12 @@ class ClientTransportManager(
                     val getInfoBytes = postMap[1L] as? ByteArray
                         ?: throw IllegalArgumentException("Post-handshake message missing getInfo (key 1)")
 
-                    // Negotiate built-in UV and PRF extension support from peer GetInfo capabilities per CTAP 2.3 §6.4
-                    val encodedCtapPayload = ClientCtapCodec.encodeRequest(ctapRequest, getInfoBytes)
+                    // Negotiate rk, built-in UV, PRF, and peer transports from GetInfo capabilities per CTAP 2.3 §6.4
+                    val negotiated = ClientCtapCodec.encodeRequest(ctapRequest, getInfoBytes)
+                    negotiatedCommand.set(negotiated)
 
                     // Send framed CTAP command (0x01 = typeCTAP || commandByte || CBOR) before dispatching UI status update
-                    sendEncryptedFrame(sourceChannel, byteArrayOf(0x01) + encodedCtapPayload)
+                    sendEncryptedFrame(sourceChannel, byteArrayOf(0x01) + negotiated.payload)
                     onStatusUpdate?.invoke("Verify on other device...")
                 } else {
                     val decrypted = noiseSession.decrypt(frame)
@@ -206,7 +212,7 @@ class ClientTransportManager(
                         0x01 -> {
                             // typeCTAP response from authenticator
                             val rawCtapResp = decrypted.copyOfRange(1, decrypted.size)
-                            val parsedResp = ClientCtapCodec.decodeResponse(commandByte, rawCtapResp)
+                            val parsedResp = ClientCtapCodec.decodeResponse(commandByte, rawCtapResp, negotiatedCommand.get())
 
                             // Send typeShutdown (0x00) to close the hybrid transaction cleanly per PXP §6.2
                             runCatching { sendEncryptedFrame(sourceChannel, byteArrayOf(0x00)) }
@@ -225,6 +231,19 @@ class ClientTransportManager(
                         else -> {
                             throw IllegalArgumentException("Unexpected hybrid frame type: 0x${"%02X".format(msgType)}")
                         }
+                    }
+                }
+            } catch (e: CtapCodecException) {
+                Log.w("ClientTransport", "Rejected CTAP negotiation or response (0x${"%02X".format(e.statusCode)}): ${e.message}")
+                if (completed.compareAndSet(false, true) && clearActiveSession(sourceChannel)) {
+                    // Close cleanly with typeShutdown (0x00) and surface standard DOM error when peer capabilities cannot satisfy required rk/uv
+                    if (e.statusCode == CtapStatus.ERR_UNSUPPORTED_OPTION) {
+                        runCatching { sendEncryptedFrame(sourceChannel, byteArrayOf(0x00)) }
+                        sourceChannel.close()
+                        onSuccess(Ctap2Response.ErrorResponse(e.statusCode))
+                    } else {
+                        sourceChannel.cancel()
+                        onError("Protocol error: ${e.message}")
                     }
                 }
             } catch (e: Exception) {

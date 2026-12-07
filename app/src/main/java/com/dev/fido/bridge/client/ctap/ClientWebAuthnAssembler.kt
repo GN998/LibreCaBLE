@@ -36,6 +36,18 @@ object ClientWebAuthnAssembler {
 
     private val PRF_HASH_PREFIX = "WebAuthn PRF\u0000".toByteArray(Charsets.UTF_8)
 
+    // Coerce JSON null and unknown userVerification strings to "preferred" per WebAuthn Level 3 §2.1.1 & §5.4
+    private fun JSONObject?.optUserVerification(): String =
+        (this?.opt("userVerification") as? String)
+            ?.takeIf { it == "required" || it == "discouraged" }
+            ?: "preferred"
+
+    // Normalize residentKey against valid enum values before falling back to requireResidentKey per WebAuthn Level 3 §5.1.3 & §5.4.4
+    private fun JSONObject?.optResidentKey(): String =
+        (this?.opt("residentKey") as? String)
+            ?.takeIf { it == "required" || it == "preferred" || it == "discouraged" }
+            ?: if (this?.optBoolean("requireResidentKey", false) == true) "required" else "discouraged"
+
     /**
      * Convert Android CredentialProvider GetPublicKeyCredentialOption JSON into a CTAP2 GetAssertion request.
      * If the privileged caller (e.g., Edge) supplies [providedClientDataHash], forward it directly per Android CredentialProvider spec.
@@ -49,7 +61,7 @@ object ClientWebAuthnAssembler {
         val json = JSONObject(requestJson)
         val rpId = json.getString("rpId")
         val challengeB64 = json.getString("challenge")
-        val uv = json.optString("userVerification", "preferred")
+        val uv = json.optUserVerification()
 
         val clientDataBytes = buildClientDataJson(
             type = "webauthn.get",
@@ -120,21 +132,14 @@ object ClientWebAuthnAssembler {
         val excludeList = json.optJSONArray("excludeCredentials")?.toDescriptorList()
 
         val authSel = json.optJSONObject("authenticatorSelection")
-        val residentKeyStr = authSel?.optString("residentKey", "") ?: ""
-        val requireRk = authSel?.optBoolean("requireResidentKey", false) ?: false
-        val rk = requireRk || residentKeyStr == "required" || residentKeyStr == "preferred"
-        val uvStr = authSel?.optString("userVerification", "preferred") ?: "preferred"
+        val rkReq = authSel.optResidentKey()
+        val uvReq = authSel.optUserVerification()
 
         val extObj = json.optJSONObject("extensions")
         // Extract WebAuthn §10.1.3 credProps extension input if requested by the Relying Party
         val credPropsRequested = extObj?.optBoolean("credProps", false) == true
         val prfInput = extObj?.optJSONObject("prf")?.let { prfObj ->
             parseAndHashPrfInput(prfObj, allowList = null)
-        }
-
-        val options = buildMap<String, Boolean> {
-            if (rk) put("rk", true)
-            if (uvStr == "required" || uvStr == "preferred") put("uv", true)
         }
 
         val clientDataBytes = buildClientDataJson(
@@ -155,8 +160,9 @@ object ClientWebAuthnAssembler {
             userDisplayName = userDisplayName,
             pubKeyCredParams = pubKeyCredParams,
             excludeList = excludeList,
-            options = options,
-            prf = prfInput
+            prf = prfInput,
+            residentKey = rkReq,
+            userVerification = uvReq
         )
         return PreparedClientCeremony(
             ctapRequest = ctapReq,
@@ -266,7 +272,6 @@ object ClientWebAuthnAssembler {
         clientDataJsonBytes: ByteArray,
         attestationPreference: String = "none",
         credPropsRequested: Boolean = false,
-        isDiscoverableKey: Boolean = false,
         prfRequested: Boolean = false
     ): String {
         val stripAttestation = attestationPreference == "none"
@@ -286,7 +291,7 @@ object ClientWebAuthnAssembler {
         val clientExtensionResults = JSONObject().apply {
             // Populate WebAuthn §10.1.3 CredentialPropertiesOutput ("rk" boolean) when requested by the Relying Party
             if (credPropsRequested) {
-                put("credProps", JSONObject().put("rk", isDiscoverableKey))
+                put("credProps", JSONObject().put("rk", response.rk))
             }
             if (response.prf != null) {
                 put("prf", response.prf.toClientExtensionJson(isRegistration = true))
@@ -305,8 +310,8 @@ object ClientWebAuthnAssembler {
                 put("clientDataJSON", CryptoUtils.encodeBase64UrlNoPadding(clientDataJsonBytes))
                 put("authenticatorData", CryptoUtils.encodeBase64UrlNoPadding(effectiveAuthData))
                 put("attestationObject", CryptoUtils.encodeBase64UrlNoPadding(attestationObjectBytes))
-                // Include hardware and platform transports matching AuthenticatorInfo so relying parties permit subsequent USB, NFC, or hybrid assertions
-                put("transports", JSONArray(listOf("hybrid", "internal", "nfc", "usb")))
+                // Report the peer authenticator's advertised GetInfo transports merged with "hybrid" per WebAuthn Level 3 §5.1.3 & §5.2.1.1
+                put("transports", JSONArray(response.transports))
                 put("publicKeyAlgorithm", parsedAuthData.coseAlgorithm)
                 parsedAuthData.spkiPublicKeyBytes?.let { spki ->
                     put("publicKey", CryptoUtils.encodeBase64UrlNoPadding(spki))
