@@ -91,7 +91,10 @@ object ClientWebAuthnAssembler {
     ): PreparedClientCeremony {
         val json = JSONObject(requestJson)
         val challengeB64 = json.getString("challenge")
-        val attestationPref = json.optString("attestation", "none")
+        // Coerce JSON null and unknown attestation conveyance strings to "none" per WebAuthn Level 3 §5.1.3 & §5.4.7
+        val attestationPref = (json.opt("attestation") as? String)
+            ?.takeIf { it == "indirect" || it == "direct" || it == "enterprise" }
+            ?: "none"
 
         val rpObj = json.getJSONObject("rp")
         val rpId = rpObj.getString("id")
