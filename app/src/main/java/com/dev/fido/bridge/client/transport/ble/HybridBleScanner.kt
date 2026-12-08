@@ -1,5 +1,7 @@
 package com.dev.fido.bridge.client.transport.ble
 
+import android.bluetooth.BluetoothAdapter
+import android.bluetooth.BluetoothDevice
 import android.bluetooth.le.BluetoothLeScanner
 import android.bluetooth.le.ScanCallback
 import android.bluetooth.le.ScanFilter
@@ -11,8 +13,11 @@ import com.dev.fido.bridge.core.transport.noise.CryptoHelper
 import com.dev.fido.bridge.core.transport.noise.DecryptedBleAdvert
 import java.util.UUID
 
-// Resolve BluetoothLeScanner dynamically per session so toggling system Bluetooth does not leave a stale reference
-class HybridBleScanner(private val scannerProvider: () -> BluetoothLeScanner?) {
+// Resolve BluetoothLeScanner and BluetoothAdapter dynamically per session so toggling system Bluetooth does not leave stale references
+class HybridBleScanner(
+    private val scannerProvider: () -> BluetoothLeScanner?,
+    private val adapterProvider: () -> BluetoothAdapter? = { null }
+) {
 
     private val fidoServiceUuid = ParcelUuid(UUID.fromString("0000fff9-0000-1000-8000-00805f9b34fb"))
     private var activeCallback: ScanCallback? = null
@@ -45,12 +50,16 @@ class HybridBleScanner(private val scannerProvider: () -> BluetoothLeScanner?) {
                 .build()
         )
 
-        // Enable extended advertising reception (legacy = false) and all supported PHYs so BLE 5.0
-        // advertisement suffixes containing the L2CAP server PSM (>20 bytes) are not truncated by the controller.
+        // Enable extended advertising reception strictly on LE 1M primary PHY when supported per PXP §5.4.1
+        // so L2CAP PSM suffixes (>20 bytes) are received without Coded PHY polling (curPhy=255) disrupting CoC setup.
         val settings = ScanSettings.Builder()
             .setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY)
-            .setLegacy(false)
-            .setPhy(ScanSettings.PHY_LE_ALL_SUPPORTED)
+            .apply {
+                if (adapterProvider()?.isLeExtendedAdvertisingSupported == true) {
+                    setLegacy(false)
+                    setPhy(BluetoothDevice.PHY_LE_1M)
+                }
+            }
             .build()
 
         val callback = object : ScanCallback() {

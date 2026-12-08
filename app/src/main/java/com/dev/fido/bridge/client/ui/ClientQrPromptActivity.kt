@@ -89,7 +89,10 @@ class ClientQrPromptActivity : AppCompatActivity() {
 
         serviceIntent = Intent(this, BridgeForegroundService::class.java)
         transportManager = ClientTransportManager(
-            HybridBleScanner { bluetoothAdapter?.bluetoothLeScanner }
+            HybridBleScanner(
+                scannerProvider = { bluetoothAdapter?.bluetoothLeScanner },
+                adapterProvider = { bluetoothAdapter }
+            )
         ).apply {
             onStatusUpdate = { status ->
                 runOnUiThread { statusView.text = status }
