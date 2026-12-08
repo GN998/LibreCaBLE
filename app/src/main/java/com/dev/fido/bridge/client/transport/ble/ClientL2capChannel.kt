@@ -116,8 +116,10 @@ class ClientL2capChannel(
                         output.write(payload)
                         output.flush()
                     }
-                    // Allow Bluedroid L2CAP TX queue to drain the final frame (0x00 typeShutdown) over the air
-                    delay(50)
+                    // Allow Bluedroid L2CAP TX queue to drain the final frame (0x00 typeShutdown) on graceful close()
+                    if (isClientClosed) {
+                        delay(50)
+                    }
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: IOException) {
@@ -151,8 +153,10 @@ class ClientL2capChannel(
                     Log.w("ClientL2capChannel", "L2CAP read error", e)
                 }
             } finally {
-                // Defer socket close to the writer coroutine on graceful close() so queued frames flush before teardown
+                // Close outboundQueue and socket on passive peer disconnect to wake the writer coroutine;
+                // defer socket teardown to the writer on graceful close() so queued frames flush first.
                 if (!isClientClosed) {
+                    outboundQueue.close()
                     runCatching { l2capSocket.close() }
                 }
                 onDisconnected()
