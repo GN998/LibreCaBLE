@@ -22,6 +22,8 @@ import kotlin.coroutines.resumeWithException
 
 object PrivilegedAllowlist {
 
+    // Accept both domain-ownership (handle_all_urls) and credential-sharing (get_login_creds) DAL relations for passkeys
+    private const val RELATION_HANDLE_ALL_URLS = "delegate_permission/common.handle_all_urls"
     private const val RELATION_GET_LOGIN_CREDS = "delegate_permission/common.get_login_creds"
     private const val TARGET_NAMESPACE_ANDROID = "android_app"
     // Cap assetlinks.json at 1 MiB to prevent OOM on oversized responses
@@ -131,7 +133,7 @@ object PrivilegedAllowlist {
             val authorizedFingerprints = HashSet<String>()
             for (i in 0 until statements.length()) {
                 val stmt = statements.optJSONObject(i) ?: continue
-                if (stmt.optJSONArray("relation")?.hasString(RELATION_GET_LOGIN_CREDS) != true) continue
+                if (stmt.optJSONArray("relation")?.hasAuthorizedRelation() != true) continue
 
                 val target = stmt.optJSONObject("target") ?: continue
                 if (target.optString("namespace") != TARGET_NAMESPACE_ANDROID ||
@@ -157,9 +159,9 @@ object PrivilegedAllowlist {
         }
     }
 
-    private fun JSONArray.hasString(expected: String): Boolean {
+    private fun JSONArray.hasAuthorizedRelation(): Boolean {
         for (i in 0 until length()) {
-            if (optString(i) == expected) return true
+            if (optString(i).let { it == RELATION_HANDLE_ALL_URLS || it == RELATION_GET_LOGIN_CREDS }) return true
         }
         return false
     }
