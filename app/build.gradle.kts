@@ -64,8 +64,8 @@ android {
         applicationId = "com.dev.fido.bridge"
         minSdk = 34
         targetSdk = 37
-        versionCode = 22
-        versionName = "1.7.2"
+        versionCode = 23
+        versionName = "1.7.3"
 
         buildConfigField("int", "TUNNEL_ID", "$tunnelId")
     }
