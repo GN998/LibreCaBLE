@@ -1,6 +1,7 @@
 package com.dev.fido.bridge.client.ui
 
 import android.Manifest
+import android.app.ForegroundServiceStartNotAllowedException
 import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothManager
 import android.content.Context
@@ -30,15 +31,18 @@ import androidx.credentials.GetPublicKeyCredentialOption
 import androidx.credentials.PublicKeyCredential
 import androidx.credentials.exceptions.CreateCredentialCancellationException
 import androidx.credentials.exceptions.CreateCredentialCustomException
+import androidx.credentials.exceptions.CreateCredentialException
 import androidx.credentials.exceptions.CreateCredentialUnknownException
 import androidx.credentials.exceptions.GetCredentialCancellationException
 import androidx.credentials.exceptions.GetCredentialCustomException
+import androidx.credentials.exceptions.GetCredentialException
 import androidx.credentials.exceptions.GetCredentialUnknownException
 import androidx.credentials.exceptions.NoCredentialException
 import androidx.credentials.exceptions.domerrors.ConstraintError
 import androidx.credentials.exceptions.domerrors.InvalidStateError
 import androidx.credentials.exceptions.domerrors.NotAllowedError
 import androidx.credentials.exceptions.domerrors.NotSupportedError
+import androidx.credentials.exceptions.domerrors.SecurityError
 import androidx.credentials.exceptions.publickeycredential.CreatePublicKeyCredentialDomException
 import androidx.credentials.exceptions.publickeycredential.GetPublicKeyCredentialDomException
 import androidx.credentials.provider.PendingIntentHandler
@@ -58,6 +62,12 @@ import com.dev.fido.bridge.core.ui.BridgeUiTheme.createBottomSheetBackground
 import com.dev.fido.bridge.core.ui.BridgeUiTheme.createSheetStatusTextView
 import com.dev.fido.bridge.core.ui.BridgeUiTheme.createSheetTitleTextView
 import com.dev.fido.bridge.core.ui.BridgeUiTheme.dp
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 
 /**
  * Translucent bottom-sheet Activity invoked by Android CredentialManager when the user selects
@@ -73,8 +83,10 @@ class ClientQrPromptActivity : AppCompatActivity() {
     private lateinit var statusView: TextView
     private lateinit var transportManager: ClientTransportManager
     private lateinit var serviceIntent: Intent
+    private val ceremonyScope = CoroutineScope(Dispatchers.Main.immediate + SupervisorJob())
 
     private var isCreateMode = false
+    private var isAuthorizing = false
     private val PERMISSION_REQ_CODE = 2001
 
     private val bluetoothAdapter: BluetoothAdapter?
@@ -226,98 +238,103 @@ class ClientQrPromptActivity : AppCompatActivity() {
     }
 
     private fun startCeremonyFromIntent() {
-        val adapter = bluetoothAdapter
-        if (adapter == null || !adapter.isEnabled) {
+        if (bluetoothAdapter?.isEnabled != true) {
             failCeremony("Bluetooth is turned off. Please enable Bluetooth and try again.")
             return
         }
 
-        val prepared = try {
-            extractAndPrepareCeremony()
-        } catch (e: Exception) {
-            Log.e("ClientQrPrompt", "Failed to parse CredentialProvider request", e)
-            failCeremony(e.message ?: "Invalid WebAuthn request")
-            return
-        }
-
-        if (prepared == null) {
-            failCeremony("No valid PublicKeyCredential request found in intent.")
-            return
-        }
-
-        titleView.text = if (isCreateMode) "Create Passkey" else "Sign In"
-
-        val qrSession = HybridQrGenerator.generateQrSession(
-            operationHint = prepared.operationHint,
-            supportBleL2cap = adapter.isLeExtendedAdvertisingSupported
-        )
-
-        // Dispatch physical BLE scanning first before rendering the 230dp QR bitmap
-        transportManager.startClientSession(
-            qrSession = qrSession,
-            ctapRequest = prepared.ctapRequest,
-            onSuccess = { ctapResponse ->
-                runOnUiThread {
-                    handleCtapResponse(prepared, ctapResponse)
-                }
-            },
-            onError = { errorMsg ->
-                runOnUiThread {
-                    failCeremony(errorMsg)
-                }
+        ceremonyScope.launch {
+            isAuthorizing = true
+            val prepared = try {
+                extractAndPrepareCeremony()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: SecurityException) {
+                Log.w("ClientQrPrompt", "Caller origin verification rejected: ${e.message}")
+                failCeremony(e.message ?: "Caller origin verification failed", isSecurityError = true)
+                return@launch
+            } catch (e: Exception) {
+                Log.e("ClientQrPrompt", "Failed to parse CredentialProvider request", e)
+                failCeremony(e.message ?: "Invalid WebAuthn request")
+                return@launch
+            } finally {
+                isAuthorizing = false
             }
-        )
 
-        startForegroundService(serviceIntent)
-
-        // Render the QR matrix off the main thread so window transition and BLE startup are never blocked
-        val qrSizePx = dp(230)
-        Thread {
-            val qrBitmap = QrBitmapRenderer.render(qrSession.fidoUri, qrSizePx)
-            runOnUiThread {
-                if (!isFinishing && !isDestroyed && connectedCheckView.visibility != View.VISIBLE) {
-                    qrImageView.setImageBitmap(qrBitmap)
-                    qrImageView.visibility = View.VISIBLE
-                }
+            if (prepared == null) {
+                failCeremony("No valid PublicKeyCredential request found in intent.")
+                return@launch
             }
-        }.start()
+            if (isFinishing || isDestroyed) return@launch
+
+            val adapter = bluetoothAdapter?.takeIf { it.isEnabled } ?: run {
+                failCeremony("Bluetooth is turned off. Please enable Bluetooth and try again.")
+                return@launch
+            }
+
+            titleView.text = if (isCreateMode) "Create Passkey" else "Sign In"
+
+            val qrSession = HybridQrGenerator.generateQrSession(
+                operationHint = prepared.operationHint,
+                supportBleL2cap = adapter.isLeExtendedAdvertisingSupported
+            )
+
+            // Dispatch physical BLE scanning first before rendering the 230dp QR bitmap
+            transportManager.startClientSession(
+                qrSession = qrSession,
+                ctapRequest = prepared.ctapRequest,
+                onSuccess = { ctapResponse ->
+                    runOnUiThread {
+                        handleCtapResponse(prepared, ctapResponse)
+                    }
+                },
+                onError = { errorMsg ->
+                    runOnUiThread {
+                        failCeremony(errorMsg)
+                    }
+                }
+            )
+
+            try {
+                startForegroundService(serviceIntent)
+            } catch (e: ForegroundServiceStartNotAllowedException) {
+                // Abort the session if AMS moved the process to background before onStop() arrived
+                Log.w("ClientQrPrompt", "Foreground service start rejected in background", e)
+                cancelCeremony()
+                return@launch
+            }
+
+            // Render the QR matrix off the main thread so window transition and BLE startup are never blocked
+            val qrSizePx = dp(230)
+            Thread {
+                val qrBitmap = QrBitmapRenderer.render(qrSession.fidoUri, qrSizePx)
+                runOnUiThread {
+                    if (!isFinishing && !isDestroyed && connectedCheckView.visibility != View.VISIBLE) {
+                        qrImageView.setImageBitmap(qrBitmap)
+                        qrImageView.visibility = View.VISIBLE
+                    }
+                }
+            }.start()
+        }
     }
 
-    private fun extractAndPrepareCeremony(): PreparedClientCeremony? {
-        val getReq = PendingIntentHandler.retrieveProviderGetCredentialRequest(intent)
-        if (getReq != null) {
+    private suspend fun extractAndPrepareCeremony(): PreparedClientCeremony? {
+        PendingIntentHandler.retrieveProviderGetCredentialRequest(intent)?.let { getReq ->
             isCreateMode = false
-            val pubKeyOption = getReq.credentialOptions
+            val option = getReq.credentialOptions
                 .filterIsInstance<GetPublicKeyCredentialOption>()
                 .firstOrNull() ?: return null
-
-            val origin = PrivilegedAllowlist.resolveOrigin(this, getReq.callingAppInfo)
-            val isPrivileged = getReq.callingAppInfo.isOriginPopulated()
-
-            // Honor external clientDataHash exclusively for allowlisted privileged callers per Android CredentialProvider spec
-            return ClientWebAuthnAssembler.prepareGetAssertion(
-                requestJson = pubKeyOption.requestJson,
-                origin = origin,
-                providedClientDataHash = if (isPrivileged) pubKeyOption.clientDataHash else null,
-                packageName = if (isPrivileged) null else getReq.callingAppInfo.packageName
-            )
+            return PrivilegedAllowlist.authorizeAndPrepare(this, getReq.callingAppInfo, option.clientDataHash) { origin, hash, pkg ->
+                ClientWebAuthnAssembler.prepareGetAssertion(option.requestJson, origin, hash, pkg)
+            }
         }
 
-        val createReq = PendingIntentHandler.retrieveProviderCreateCredentialRequest(intent)
-        if (createReq != null) {
+        PendingIntentHandler.retrieveProviderCreateCredentialRequest(intent)?.let { createReq ->
             isCreateMode = true
-            val pubKeyCreate = createReq.callingRequest as? CreatePublicKeyCredentialRequest ?: return null
-
-            val origin = PrivilegedAllowlist.resolveOrigin(this, createReq.callingAppInfo)
-            val isPrivileged = createReq.callingAppInfo.isOriginPopulated()
-
-            // Honor external clientDataHash exclusively for allowlisted privileged callers per Android CredentialProvider spec
-            return ClientWebAuthnAssembler.prepareMakeCredential(
-                requestJson = pubKeyCreate.requestJson,
-                origin = origin,
-                providedClientDataHash = if (isPrivileged) pubKeyCreate.clientDataHash else null,
-                packageName = if (isPrivileged) null else createReq.callingAppInfo.packageName
-            )
+            val create = createReq.callingRequest as? CreatePublicKeyCredentialRequest ?: return null
+            return PrivilegedAllowlist.authorizeAndPrepare(this, createReq.callingAppInfo, create.clientDataHash) { origin, hash, pkg ->
+                ClientWebAuthnAssembler.prepareMakeCredential(create.requestJson, origin, hash, pkg)
+            }
         }
 
         return null
@@ -392,46 +409,46 @@ class ClientQrPromptActivity : AppCompatActivity() {
         }
     }
 
-    private fun cancelCeremony() {
+    private fun finishWithError(
+        createException: CreateCredentialException,
+        getException: GetCredentialException
+    ) {
+        ceremonyScope.cancel()
         transportManager.stopSession()
         stopService(serviceIntent)
         val resultIntent = Intent()
         if (isCreateMode) {
-            PendingIntentHandler.setCreateCredentialException(
-                resultIntent,
-                CreateCredentialCancellationException("User dismissed QR code prompt")
-            )
+            PendingIntentHandler.setCreateCredentialException(resultIntent, createException)
         } else {
-            PendingIntentHandler.setGetCredentialException(
-                resultIntent,
-                GetCredentialCancellationException("User dismissed QR code prompt")
-            )
+            PendingIntentHandler.setGetCredentialException(resultIntent, getException)
         }
         setResult(RESULT_OK, resultIntent)
         finish()
     }
 
-    private fun failCeremony(message: String) {
-        transportManager.stopSession()
-        stopService(serviceIntent)
-        val resultIntent = Intent()
-        if (isCreateMode) {
-            PendingIntentHandler.setCreateCredentialException(
-                resultIntent,
-                CreateCredentialCustomException("com.dev.fido.bridge.CLIENT_ERROR", message)
-            )
-        } else {
-            PendingIntentHandler.setGetCredentialException(
-                resultIntent,
-                GetCredentialCustomException("com.dev.fido.bridge.CLIENT_ERROR", message)
-            )
+    private fun cancelCeremony() = finishWithError(
+        CreateCredentialCancellationException("User dismissed QR code prompt"),
+        GetCredentialCancellationException("User dismissed QR code prompt")
+    )
+
+    private fun failCeremony(message: String, isSecurityError: Boolean = false) = finishWithError(
+        if (isSecurityError) CreatePublicKeyCredentialDomException(SecurityError(), message)
+        else CreateCredentialCustomException("com.dev.fido.bridge.CLIENT_ERROR", message),
+        if (isSecurityError) GetPublicKeyCredentialDomException(SecurityError(), message)
+        else GetCredentialCustomException("com.dev.fido.bridge.CLIENT_ERROR", message)
+    )
+
+    override fun onStop() {
+        super.onStop()
+        // Cancel in-flight caller authorization if the prompt leaves the foreground before FGS promotion
+        if (isAuthorizing && !isFinishing) {
+            cancelCeremony()
         }
-        setResult(RESULT_OK, resultIntent)
-        finish()
     }
 
     override fun onDestroy() {
         super.onDestroy()
+        ceremonyScope.cancel()
         transportManager.stopSession()
         stopService(serviceIntent)
     }

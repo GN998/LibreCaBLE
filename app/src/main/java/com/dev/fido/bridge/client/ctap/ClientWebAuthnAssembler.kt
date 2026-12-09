@@ -11,7 +11,6 @@ import com.dev.fido.bridge.core.security.CryptoUtils
 import org.json.JSONArray
 import org.json.JSONObject
 import java.math.BigInteger
-import java.nio.ByteBuffer
 import java.security.AlgorithmParameters
 import java.security.KeyFactory
 import java.security.spec.ECGenParameterSpec
@@ -277,9 +276,7 @@ object ClientWebAuthnAssembler {
         val stripAttestation = attestationPreference == "none"
         // Retain the 16-byte AAGUID in authData when attestation conveyance is "none" per WebAuthn Level 3 §5.1.3.
         val effectiveAuthData = response.authData
-
-        val parsedAuthData = parseAttestedAuthData(effectiveAuthData)
-        val credIdB64 = CryptoUtils.encodeBase64UrlNoPadding(parsedAuthData.credentialId)
+        val credIdB64 = CryptoUtils.encodeBase64UrlNoPadding(response.credentialId)
 
         val attestationObjectMap = mapOf(
             "fmt" to if (stripAttestation) "none" else response.fmt,
@@ -312,60 +309,13 @@ object ClientWebAuthnAssembler {
                 put("attestationObject", CryptoUtils.encodeBase64UrlNoPadding(attestationObjectBytes))
                 // Report the peer authenticator's advertised GetInfo transports merged with "hybrid" per WebAuthn Level 3 §5.1.3 & §5.2.1.1
                 put("transports", JSONArray(response.transports))
-                put("publicKeyAlgorithm", parsedAuthData.coseAlgorithm)
-                parsedAuthData.spkiPublicKeyBytes?.let { spki ->
+                put("publicKeyAlgorithm", response.coseAlgorithm)
+                runCatching { response.coseKey?.let(::convertCoseKeyToSpki) }.getOrNull()?.let { spki ->
                     put("publicKey", CryptoUtils.encodeBase64UrlNoPadding(spki))
                 }
             })
             put("clientExtensionResults", clientExtensionResults)
         }.toString()
-    }
-
-    private data class ParsedAttestedAuthData(
-        val credentialId: ByteArray,
-        val coseAlgorithm: Long,
-        val spkiPublicKeyBytes: ByteArray?
-    )
-
-    /**
-     * Extract credentialId, COSEAlgorithmIdentifier (key 3), and DER SubjectPublicKeyInfo from authenticatorData
-     * per WebAuthn §6.1 & §6.5.1:
-     * rpIdHash (32) + flags (1) + signCount (4) + aaguid (16) + credIdLen (2, big-endian) + credentialId (L) + credentialPublicKey (CBOR).
-     */
-    private fun parseAttestedAuthData(authData: ByteArray): ParsedAttestedAuthData {
-        if (authData.size < 55) {
-            return ParsedAttestedAuthData(ByteArray(0), -7L, null)
-        }
-        val flags = authData[32].toInt() and 0xFF
-        val hasAttestedCredData = (flags and 0x40) != 0
-        if (!hasAttestedCredData) {
-            return ParsedAttestedAuthData(ByteArray(0), -7L, null)
-        }
-
-        val credIdLen = ByteBuffer.wrap(authData, 53, 2).short.toInt() and 0xFFFF
-        val coseKeyOffset = 55 + credIdLen
-        if (authData.size < coseKeyOffset) {
-            return ParsedAttestedAuthData(ByteArray(0), -7L, null)
-        }
-
-        val credentialId = authData.copyOfRange(55, coseKeyOffset)
-        if (authData.size == coseKeyOffset) {
-            return ParsedAttestedAuthData(credentialId, -7L, null)
-        }
-
-        val coseSlice = authData.copyOfRange(coseKeyOffset, authData.size)
-        val coseMap = runCatching {
-            CtapCodec.SimpleCbor.read(coseSlice, strict = false, allowTrailingBytes = true) as? Map<*, *>
-        }.getOrNull()
-
-        val alg = (coseMap?.get(3L) as? Number)?.toLong() ?: -7L
-        val spkiBytes = runCatching { coseMap?.let(::convertCoseKeyToSpki) }.getOrNull()
-
-        return ParsedAttestedAuthData(
-            credentialId = credentialId,
-            coseAlgorithm = alg,
-            spkiPublicKeyBytes = spkiBytes
-        )
     }
 
     /**
