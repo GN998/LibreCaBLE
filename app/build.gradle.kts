@@ -1,4 +1,6 @@
 import java.util.Properties
+import org.gradle.api.tasks.testing.logging.TestExceptionFormat
+import org.gradle.api.tasks.testing.logging.TestLogEvent
 
 plugins {
     id("com.android.application")
@@ -95,6 +97,23 @@ android {
         // Disable viewBinding as UI is constructed programmatically, reducing build overhead
         buildConfig = true
     }
+
+    testOptions {
+        unitTests {
+            // Expose compiled Android resources and framework stubs to JVM Robolectric protocol tests
+            isIncludeAndroidResources = true
+            isReturnDefaultValues = true
+            all { testTask ->
+                // Print full assertion diffs and stack traces in CI logs when a JVM regression test fails
+                testTask.testLogging {
+                    events(TestLogEvent.FAILED)
+                    exceptionFormat = TestExceptionFormat.FULL
+                    showCauses = true
+                    showStackTraces = true
+                }
+            }
+        }
+    }
 }
 
 dependencies {
@@ -113,4 +132,8 @@ dependencies {
 
     // Matrix-only QR code generator for CTAP 2.3 client hybrid flow
     implementation("com.google.zxing:core:3.5.4")
+
+    // Host-side JVM regression test dependencies (excluded from debug and release APKs)
+    testImplementation("junit:junit:4.13.2")
+    testImplementation("org.robolectric:robolectric:4.18.1")
 }
