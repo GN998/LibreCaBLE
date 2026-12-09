@@ -2,12 +2,43 @@ package com.dev.fido.bridge.client.provider
 
 import android.content.Context
 import androidx.credentials.provider.CallingAppInfo
+import com.dev.fido.bridge.client.ctap.PreparedClientCeremony
+import com.dev.fido.bridge.core.ctap.model.Ctap2Request
 import com.dev.fido.bridge.core.security.CryptoUtils
+import com.dev.fido.bridge.core.transport.SharedHttpClient
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
+import okhttp3.Call
+import okhttp3.Callback
+import okhttp3.Request
+import okhttp3.Response
+import org.json.JSONArray
+import java.io.IOException
+import java.util.Locale
+import java.util.concurrent.TimeUnit
+import kotlin.coroutines.resumeWithException
 
 object PrivilegedAllowlist {
 
+    private const val RELATION_GET_LOGIN_CREDS = "delegate_permission/common.get_login_creds"
+    private const val TARGET_NAMESPACE_ANDROID = "android_app"
+    // Cap assetlinks.json at 1 MiB to prevent OOM on oversized responses
+    private const val MAX_ASSETLINKS_BYTES = 1L shl 20
+
     @Volatile
     private var cachedAllowlistJson: String? = null
+
+    // Reuse SharedHttpClient pool/TLS while overriding infinite WebSocket readTimeout and blocking redirect spoofing
+    private val dalHttpClient by lazy {
+        SharedHttpClient.sharedClient.newBuilder()
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .readTimeout(5, TimeUnit.SECONDS)
+            .callTimeout(6, TimeUnit.SECONDS)
+            .build()
+    }
 
     /**
      * Load and cache privileged_apps.json from assets so browser origin checks do not repeat disk I/O.
@@ -24,22 +55,112 @@ object PrivilegedAllowlist {
     }
 
     /**
-     * Resolve the WebAuthn origin for the calling application per Android CredentialProvider guidelines.
-     * Return the browser-supplied web origin if [callingAppInfo] is on the privileged allowlist,
-     * or compute the standard "android:apk-key-hash:<base64url>" origin for native Android apps.
+     * Authorize the CredentialProvider caller and assemble the client CTAP2 ceremony at a single boundary.
+     * Validate allowlisted browsers locally without network I/O to preserve Related Origin Requests (ROR),
+     * or enforce HTTPS Digital Asset Links verification for native Android apps.
      */
-    fun resolveOrigin(context: Context, callingAppInfo: CallingAppInfo): String {
+    suspend fun authorizeAndPrepare(
+        context: Context,
+        callingAppInfo: CallingAppInfo,
+        rawClientDataHash: ByteArray?,
+        assemble: (origin: String, clientDataHash: ByteArray?, packageName: String?) -> PreparedClientCeremony
+    ): PreparedClientCeremony {
         if (callingAppInfo.isOriginPopulated()) {
-            val allowlist = getAllowlistJson(context)
-            val privilegedOrigin = callingAppInfo.getOrigin(allowlist)
-            return requireNotNull(privilegedOrigin) {
+            val privilegedOrigin = try {
+                callingAppInfo.getOrigin(getAllowlistJson(context))
+            } catch (e: Exception) {
+                throw SecurityException("Failed to validate privileged caller allowlist", e)
+            } ?: throw SecurityException(
                 "Caller (${callingAppInfo.packageName}) requested a privileged origin but is not in privileged_apps.json"
-            }.removeSuffix("/")
+            )
+            // Forward external clientDataHash exclusively for allowlisted privileged callers per Android CredentialProvider spec
+            return assemble(privilegedOrigin.removeSuffix("/"), rawClientDataHash, null)
         }
 
+        val signers = callingAppInfo.signingInfo.apkContentsSigners?.takeIf { it.isNotEmpty() }
+            ?: throw SecurityException("Caller (${callingAppInfo.packageName}) has no active signing certificates")
+        val signerDigests = signers.map { CryptoUtils.sha256(it.toByteArray()) }
+
         // Hash the active APK signer per Android CredentialProvider guidelines so rotated v3 keys match current Digital Asset Links
-        val signer = callingAppInfo.signingInfo.apkContentsSigners.first()
-        val certHash = CryptoUtils.sha256(signer.toByteArray())
-        return "android:apk-key-hash:${CryptoUtils.encodeBase64UrlNoPadding(certHash)}"
+        val origin = "android:apk-key-hash:${CryptoUtils.encodeBase64UrlNoPadding(signerDigests[0])}"
+        // Assemble Ctap2Request first so Ctap2Model.requireValidRpId rejects malformed hosts before building the HTTPS URL
+        val prepared = assemble(origin, null, callingAppInfo.packageName)
+        val rpId = when (val req = prepared.ctapRequest) {
+            is Ctap2Request.GetAssertion -> req.rpId
+            is Ctap2Request.MakeCredential -> req.rpId
+            else -> throw IllegalArgumentException("Unsupported client CTAP request")
+        }
+        verifyAssetLinks(rpId, callingAppInfo.packageName, signerDigests)
+        return prepared
+    }
+
+    private suspend fun verifyAssetLinks(
+        rpId: String,
+        packageName: String,
+        signerDigests: List<ByteArray>
+    ) = withContext(Dispatchers.IO) {
+        val requiredFingerprints = signerDigests.mapTo(HashSet(signerDigests.size)) { digest ->
+            digest.joinToString(":") { "%02X".format(it) }
+        }
+        val call = dalHttpClient.newCall(
+            Request.Builder().url("https://$rpId/.well-known/assetlinks.json").build()
+        )
+        try {
+            val jsonText = suspendCancellableCoroutine { cont ->
+                cont.invokeOnCancellation { call.cancel() }
+                call.enqueue(object : Callback {
+                    override fun onFailure(call: Call, e: IOException) {
+                        if (cont.isActive) cont.resumeWithException(e)
+                    }
+
+                    override fun onResponse(call: Call, response: Response) {
+                        val result = runCatching {
+                            response.use { resp ->
+                                check(resp.code == 200) { "HTTP ${resp.code}" }
+                                val source = resp.body.source()
+                                check(!source.request(MAX_ASSETLINKS_BYTES + 1L)) { "Response exceeds 1 MiB" }
+                                source.readUtf8()
+                            }
+                        }
+                        if (cont.isActive) cont.resumeWith(result)
+                    }
+                })
+            }
+
+            val statements = JSONArray(jsonText)
+            val authorizedFingerprints = HashSet<String>()
+            for (i in 0 until statements.length()) {
+                val stmt = statements.optJSONObject(i) ?: continue
+                if (stmt.optJSONArray("relation")?.hasString(RELATION_GET_LOGIN_CREDS) != true) continue
+
+                val target = stmt.optJSONObject("target") ?: continue
+                if (target.optString("namespace") != TARGET_NAMESPACE_ANDROID ||
+                    target.optString("package_name") != packageName
+                ) continue
+
+                val certs = target.optJSONArray("sha256_cert_fingerprints") ?: continue
+                for (c in 0 until certs.length()) {
+                    val fp = certs.optString(c).trim().uppercase(Locale.ROOT)
+                    if (fp.isNotEmpty()) authorizedFingerprints.add(fp)
+                }
+                // Require every active APK signer to match when hasMultipleSigners() is true
+                if (authorizedFingerprints.containsAll(requiredFingerprints)) return@withContext
+            }
+            throw SecurityException("Caller ($packageName) is not authorized by Digital Asset Links")
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: SecurityException) {
+            throw e
+        } catch (e: Exception) {
+            // Omit rpId from non-debug exception messages to avoid leaking WebAuthn RP PII via Log.w in release builds
+            throw SecurityException("Digital Asset Links verification failed", e)
+        }
+    }
+
+    private fun JSONArray.hasString(expected: String): Boolean {
+        for (i in 0 until length()) {
+            if (optString(i) == expected) return true
+        }
+        return false
     }
 }
