@@ -133,7 +133,10 @@ sealed class Ctap2Response {
         val attStmt: Map<*, *>,
         val prf: PrfExtensionOutput? = null,
         val transports: List<String> = listOf("hybrid"),
-        val rk: Boolean = false
+        val rk: Boolean = false,
+        val credentialId: ByteArray = ByteArray(0),
+        val coseAlgorithm: Long = 0L,
+        val coseKey: Map<*, *>? = null
     ) : Ctap2Response()
 
     data class ErrorResponse(val errorCode: Byte) : Ctap2Response()

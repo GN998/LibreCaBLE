@@ -10,6 +10,7 @@ import com.dev.fido.bridge.core.ctap.model.CtapStatus
 import com.dev.fido.bridge.core.ctap.model.PrfExtensionInput
 import com.dev.fido.bridge.core.ctap.model.PrfValues
 import com.dev.fido.bridge.core.security.CryptoUtils
+import java.util.Arrays
 
 /**
  * Client-side CTAP2 encoder (for outbound commands) and decoder (for inbound authenticator responses)
@@ -19,9 +20,17 @@ object ClientCtapCodec {
 
     data class NegotiatedCommand(
         val payload: ByteArray,
+        val expectedRpIdHash: ByteArray? = null,
+        val requireUp: Boolean = true,
         val requireUv: Boolean = false,
         val effectiveRk: Boolean = false,
         val peerTransports: List<String> = listOf("hybrid")
+    )
+
+    private class ValidatedAuthData(
+        val credentialId: ByteArray = ByteArray(0),
+        val coseAlgorithm: Long = 0L,
+        val coseKey: Map<*, *>? = null
     )
 
     private fun decodeGetInfoMap(getInfoBytes: ByteArray): Map<*, *>? = runCatching {
@@ -92,6 +101,8 @@ object ClientCtapCodec {
                 }
                 NegotiatedCommand(
                     payload = byteArrayOf(0x01) + CtapCodec.SimpleCbor.write(map),
+                    expectedRpIdHash = CryptoUtils.sha256(request.rpId.toByteArray(Charsets.UTF_8)),
+                    requireUp = true,
                     requireUv = request.userVerification == "required",
                     effectiveRk = effectiveRk,
                     peerTransports = peerTransports
@@ -126,6 +137,8 @@ object ClientCtapCodec {
                 }
                 NegotiatedCommand(
                     payload = byteArrayOf(0x02) + CtapCodec.SimpleCbor.write(map),
+                    expectedRpIdHash = CryptoUtils.sha256(request.rpId.toByteArray(Charsets.UTF_8)),
+                    requireUp = request.userPresence,
                     requireUv = request.userVerification == "required"
                 )
             }
@@ -186,21 +199,20 @@ object ClientCtapCodec {
 
         return when (commandByte) {
             0x01.toByte() -> {
+                val fmt: String = map.requireField(1L, "MakeCredential.fmt")
                 val authData: ByteArray = map.requireField(2L, "MakeCredential.authData")
-                // Enforce minimum 55-byte attested authData with AT flag (0x40) set per WebAuthn §6.1 & §6.5.1
-                if (authData.size < 55 || (authData[32].toInt() and 0x40) == 0) {
-                    throw CtapCodecException(CtapStatus.ERR_INVALID_CBOR, "Invalid MakeCredential authData")
-                }
-                if (negotiated?.requireUv == true && (authData[32].toInt() and 0x04) == 0) {
-                    throw CtapCodecException(CtapStatus.ERR_UNSUPPORTED_OPTION, "Required UV flag missing in MakeCredential authData")
-                }
+                val attStmt: Map<*, *> = map.requireField(3L, "MakeCredential.attStmt")
+                val parsedAuth = validateAuthData(authData, expectAttestedCredData = true, negotiated = negotiated)
                 Ctap2Response.MakeCredentialResponse(
-                    fmt = map.requireField(1L, "MakeCredential.fmt"),
+                    fmt = fmt,
                     authData = authData,
-                    attStmt = map.requireField(3L, "MakeCredential.attStmt"),
+                    attStmt = attStmt,
                     prf = CtapCodec.decodePrfExtensionOutput(map[6L]),
                     transports = negotiated?.peerTransports ?: listOf("hybrid"),
-                    rk = negotiated?.effectiveRk == true
+                    rk = negotiated?.effectiveRk == true,
+                    credentialId = parsedAuth.credentialId,
+                    coseAlgorithm = parsedAuth.coseAlgorithm,
+                    coseKey = parsedAuth.coseKey
                 )
             }
             0x02.toByte() -> {
@@ -208,13 +220,10 @@ object ClientCtapCodec {
                 val credentialId = (credMap?.get("id") as? ByteArray) ?: ByteArray(0)
                 val authData: ByteArray = map.requireField(2L, "GetAssertion.authData")
                 val signature: ByteArray = map.requireField(3L, "GetAssertion.signature")
-                // Enforce minimum 37-byte authData and non-empty signature per WebAuthn §6.1 & CTAP 2.3 §6.2
-                if (authData.size < 37 || signature.isEmpty()) {
-                    throw CtapCodecException(CtapStatus.ERR_INVALID_CBOR, "Invalid GetAssertion authData or signature")
+                if (signature.isEmpty()) {
+                    throw CtapCodecException(CtapStatus.ERR_INVALID_CBOR, "Empty GetAssertion signature")
                 }
-                if (negotiated?.requireUv == true && (authData[32].toInt() and 0x04) == 0) {
-                    throw CtapCodecException(CtapStatus.ERR_UNSUPPORTED_OPTION, "Required UV flag missing in GetAssertion authData")
-                }
+                validateAuthData(authData, expectAttestedCredData = false, negotiated = negotiated)
                 val userMap = map[4L] as? Map<*, *>
                 val userHandle = userMap?.get("id") as? ByteArray
                 val userSelected = map[6L] == true
@@ -231,5 +240,79 @@ object ClientCtapCodec {
             }
             else -> throw CtapCodecException(CtapStatus.ERR_INVALID_COMMAND, "Unsupported response command context: $commandByte")
         }
+    }
+
+    /**
+     * Validate authenticatorData layout, rpIdHash, flags, attestedCredentialData, and extension boundaries
+     * per WebAuthn Level 3 §6.1, §6.1.3 & §6.5.1 before surfacing the response to upper layers.
+     */
+    private fun validateAuthData(
+        authData: ByteArray,
+        expectAttestedCredData: Boolean,
+        negotiated: NegotiatedCommand?
+    ): ValidatedAuthData {
+        if (authData.size < 37) {
+            throw CtapCodecException(CtapStatus.ERR_INVALID_CBOR, "authData shorter than 37 bytes")
+        }
+        negotiated?.expectedRpIdHash?.let { expectedHash ->
+            if (!Arrays.equals(authData, 0, 32, expectedHash, 0, 32)) {
+                throw CtapCodecException(CtapStatus.ERR_INVALID_CBOR, "authData rpIdHash mismatch")
+            }
+        }
+
+        val flags = authData[32].toInt() and 0xFF
+        // Reject impossible backup state (BE=0 with BS=1) and mismatched AT flag per WebAuthn L3 §6.1 & §6.1.3
+        if ((flags and 0x18) == 0x10 || ((flags and 0x40) != 0) != expectAttestedCredData) {
+            throw CtapCodecException(CtapStatus.ERR_INVALID_CBOR, "Invalid authData flags: 0x${"%02X".format(flags)}")
+        }
+
+        var cursor = 37
+        var credentialId = ByteArray(0)
+        var coseAlg = 0L
+        var coseMap: Map<*, *>? = null
+
+        if (expectAttestedCredData) {
+            if (authData.size < 55) {
+                throw CtapCodecException(CtapStatus.ERR_INVALID_CBOR, "Truncated attestedCredentialData")
+            }
+            val credIdLen = ((authData[53].toInt() and 0xFF) shl 8) or (authData[54].toInt() and 0xFF)
+            val coseOffset = 55 + credIdLen
+            if (credIdLen !in 1..1023 || authData.size <= coseOffset) {
+                throw CtapCodecException(CtapStatus.ERR_INVALID_CBOR, "Invalid credentialIdLength: $credIdLen")
+            }
+            credentialId = authData.copyOfRange(55, coseOffset)
+
+            val (rawCose, afterCose) = CtapCodec.SimpleCbor.readAt(authData, coseOffset, strict = false)
+            val keyMap = rawCose as? Map<*, *>
+                ?: throw CtapCodecException(CtapStatus.ERR_INVALID_CBOR, "credentialPublicKey must be a CBOR map")
+            // Enforce integer COSE kty (1) and 32-bit COSEAlgorithmIdentifier alg (3) per RFC 9052 §7 & WebAuthn L3 §6.5.1
+            val alg = keyMap[3L] as? Long
+            if (keyMap[1L] !is Long || alg == null || alg !in Int.MIN_VALUE.toLong()..Int.MAX_VALUE.toLong()) {
+                throw CtapCodecException(CtapStatus.ERR_INVALID_CBOR, "Invalid COSE_Key kty or alg")
+            }
+            coseMap = keyMap
+            coseAlg = alg
+            cursor = afterCose
+        }
+
+        // Enforce exact byte consumption against ED flag (0x80) per WebAuthn L3 §6.1
+        if ((flags and 0x80) != 0) {
+            val (extObj, afterExt) = CtapCodec.SimpleCbor.readAt(authData, cursor, strict = false)
+            if (extObj !is Map<*, *> || afterExt != authData.size) {
+                throw CtapCodecException(CtapStatus.ERR_INVALID_CBOR, "Invalid authData extensions")
+            }
+        } else if (cursor != authData.size) {
+            throw CtapCodecException(CtapStatus.ERR_INVALID_CBOR, "Unexpected trailing bytes in authData")
+        }
+
+        // Check UP/UV after structural validation so malformed payloads never masquerade as ERR_UNSUPPORTED_OPTION
+        if (negotiated?.requireUp != false && (flags and 0x01) == 0) {
+            throw CtapCodecException(CtapStatus.ERR_INVALID_CBOR, "Required UP flag missing in authData")
+        }
+        if (negotiated?.requireUv == true && (flags and 0x04) == 0) {
+            throw CtapCodecException(CtapStatus.ERR_UNSUPPORTED_OPTION, "Required UV flag missing in authData")
+        }
+
+        return ValidatedAuthData(credentialId, coseAlg, coseMap)
     }
 }

@@ -378,21 +378,32 @@ object CtapCodec {
     // A lightweight, dependency-free CBOR encoder/decoder optimized for FIDO structures
     object SimpleCbor {
         /**
-         * Decode CBOR byte stream into Kotlin primitives and collections.
-         * Enforce strict CTAP 2.3 §8 canonical constraints by default, while allowing relaxed RFC 8949
-         * decoding when parsing internal WebAuthn attestationObjects returned by Android credential providers.
+         * Decode a single root CBOR item and reject any unconsumed trailing bytes.
          */
-        fun read(
+        fun read(bytes: ByteArray, strict: Boolean = true): Any? {
+            val (root, endPos) = readAt(bytes, offset = 0, strict = strict)
+            if (endPos != bytes.size) {
+                throw CtapCodecException(CtapStatus.ERR_INVALID_CBOR, "Trailing bytes after root CBOR item: ${bytes.size - endPos}")
+            }
+            return root
+        }
+
+        /**
+         * Decode one CBOR item starting at [offset] and return the value paired with the next unconsumed byte index.
+         * Enforce strict CTAP 2.3 §8 canonical constraints by default, while allowing relaxed RFC 8949
+         * decoding when parsing attestationObjects or embedded authenticatorData structures.
+         */
+        fun readAt(
             bytes: ByteArray,
-            strict: Boolean = true,
-            allowTrailingBytes: Boolean = false
-        ): Any? {
-            if (bytes.isEmpty()) {
+            offset: Int = 0,
+            strict: Boolean = true
+        ): Pair<Any?, Int> {
+            if (offset < 0 || offset >= bytes.size) {
                 throw CtapCodecException(CtapStatus.ERR_INVALID_CBOR, "Empty CBOR byte stream")
             }
             // Allow up to 5 container nesting levels in strict mode to accommodate extensions.prf.evalByCredential.<credId> maps
             val maxDepth = if (strict) 5 else 8
-            var pos = 0
+            var pos = offset
             fun readByte(): Int {
                 if (pos >= bytes.size) throw CtapCodecException(CtapStatus.ERR_INVALID_CBOR, "Unexpected end of CBOR stream")
                 return bytes[pos++].toInt() and 0xFF
@@ -505,12 +516,7 @@ object CtapCodec {
                     else -> throw CtapCodecException(CtapStatus.ERR_INVALID_CBOR, "Unsupported CBOR major type: $majorType")
                 }
             }
-            val root = readItem(0)
-            // Reject trailing unconsumed bytes unless parsing an embedded prefix structure (e.g., COSE_Key in authData)
-            if (!allowTrailingBytes && pos != bytes.size) {
-                throw CtapCodecException(CtapStatus.ERR_INVALID_CBOR, "Trailing bytes after root CBOR item: ${bytes.size - pos}")
-            }
-            return root
+            return readItem(0) to pos
         }
 
         fun write(value: Any?): ByteArray {
