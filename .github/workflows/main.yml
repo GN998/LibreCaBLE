@@ -49,3 +49,7 @@ jobs:
         run: |
           # Validate release compilation, R8 rules, and fatal lint in a single variant pass without packaging an APK
           gradle :app:minifyReleaseWithR8 :app:lintVitalRelease --stacktrace --no-daemon
+
+      - name: Verify Static Security & R8 Privacy Gate
+        # Enforce manifest export boundaries, allowlist JSON schema, R8 Log.d/v stripping, and Binder keep rules
+        run: python3 scripts/verify_release_security.py
