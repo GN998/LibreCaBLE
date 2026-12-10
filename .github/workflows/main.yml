@@ -22,6 +22,10 @@ concurrency:
 jobs:
   build:
     name: Check Build (No APK)
+    # Skip redundant R8/Lint check on release bump commits; release.yml's assembleRelease covers both
+    if: >-
+      github.event_name != 'push' ||
+      !startsWith(github.event.head_commit.message, 'chore(release):')
     runs-on: ubuntu-24.04
     timeout-minutes: 30
 
