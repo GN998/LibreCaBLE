@@ -360,6 +360,25 @@ object ClientWebAuthnAssembler {
                 val spec = RSAPublicKeySpec(BigInteger(1, nBytes), BigInteger(1, eBytes))
                 KeyFactory.getInstance("RSA").generatePublic(spec).encoded
             }
+            7 -> {
+                // AKP (ML-DSA-44 = -48, ML-DSA-65 = -49, ML-DSA-87 = -50: alg = 3, pub = -1) ->
+                // RFC 9881 22-byte SPKI header (OID 2.16.840.1.101.3.4.3.{17..19}, absent parameters) + FIPS 204 key
+                val pubBytes = coseMap[-1L] as? ByteArray ?: return null
+                val (oidLeaf, keyLen) = when ((coseMap[3L] as? Number)?.toLong()) {
+                    -48L -> 0x11 to 1312
+                    -49L -> 0x12 to 1952
+                    -50L -> 0x13 to 2592
+                    else -> return null
+                }
+                if (pubBytes.size != keyLen) return null
+                val seqLen = keyLen + 18
+                val bitLen = keyLen + 1
+                byteArrayOf(
+                    0x30, 0x82.toByte(), (seqLen ushr 8).toByte(), seqLen.toByte(),
+                    0x30, 0x0B, 0x06, 0x09, 0x60, 0x86.toByte(), 0x48, 0x01, 0x65, 0x03, 0x04, 0x03, oidLeaf.toByte(),
+                    0x03, 0x82.toByte(), (bitLen ushr 8).toByte(), bitLen.toByte(), 0x00
+                ) + pubBytes
+            }
             else -> null
         }
     }
