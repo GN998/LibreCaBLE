@@ -43,8 +43,8 @@ object ClientCtapCodec {
     }.getOrNull()
 
     /**
-     * Negotiate peer rk/uv options (key 4), PRF extension (key 2), and transports (key 9) in a single
-     * GetInfo CBOR pass and serialize the outbound CTAP2 command per CTAP 2.3 §6.1.1, §6.2.1 & §6.4.
+     * Negotiate peer rk/uv options (key 4), PRF extension (key 2), transports (key 9), and advertised
+     * algorithms (key 10) in a single GetInfo CBOR pass and serialize the outbound CTAP2 command per CTAP 2.3 §6.1.1, §6.2.1 & §6.4.
      */
     fun encodeRequest(request: Ctap2Request, getInfoBytes: ByteArray): NegotiatedCommand {
         val infoMap = decodeGetInfoMap(getInfoBytes)
@@ -69,6 +69,14 @@ object ClientCtapCodec {
                 if (request.userVerification == "required" && !supportsBuiltInUv) {
                     throw CtapCodecException(CtapStatus.ERR_UNSUPPORTED_OPTION, "Authenticator does not support built-in user verification")
                 }
+                // Filter pubKeyCredParams against integer COSE algorithms in peer GetInfo (key 10) when advertised
+                val effectiveParams = (infoMap?.get(10L) as? List<*>)?.takeIf { it.isNotEmpty() }?.let { rawAlgs ->
+                    val peerAlgs = rawAlgs.mapNotNullTo(HashSet()) { entry ->
+                        (entry as? Map<*, *>)?.takeIf { it["type"] == "public-key" }?.get("alg") as? Long
+                    }
+                    request.pubKeyCredParams.filter { it["type"] == "public-key" && (it["alg"] as? Long) in peerAlgs }
+                        .ifEmpty { throw CtapCodecException(CtapStatus.ERR_UNSUPPORTED_ALGORITHM, "No common public-key algorithm") }
+                } ?: request.pubKeyCredParams
                 val effectiveRk = supportsRk && (request.residentKey == "required" || request.residentKey == "preferred")
                 val effectiveUv = supportsBuiltInUv && (request.userVerification == "required" || request.userVerification == "preferred")
                 val map = buildMap<Long, Any> {
@@ -82,7 +90,7 @@ object ClientCtapCodec {
                         if (request.userName.isNotEmpty()) put("name", request.userName)
                         if (request.userDisplayName.isNotEmpty()) put("displayName", request.userDisplayName)
                     })
-                    put(4L, request.pubKeyCredParams)
+                    put(4L, effectiveParams)
                     request.excludeList?.takeIf { it.isNotEmpty() }?.let { list ->
                         put(5L, list.map { it.toCborMap() })
                     }

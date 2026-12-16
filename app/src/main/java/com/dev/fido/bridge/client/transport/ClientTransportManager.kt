@@ -236,8 +236,8 @@ class ClientTransportManager(
             } catch (e: CtapCodecException) {
                 Log.w("ClientTransport", "Rejected CTAP negotiation or response (0x${"%02X".format(e.statusCode)}): ${e.message}")
                 if (completed.compareAndSet(false, true) && clearActiveSession(sourceChannel)) {
-                    // Close cleanly with typeShutdown (0x00) and surface standard DOM error when peer capabilities cannot satisfy required rk/uv
-                    if (e.statusCode == CtapStatus.ERR_UNSUPPORTED_OPTION) {
+                    // Close cleanly with typeShutdown (0x00) and surface standard WebAuthn DOM error when peer capabilities cannot satisfy required rk/uv or algorithms
+                    if (e.statusCode == CtapStatus.ERR_UNSUPPORTED_OPTION || e.statusCode == CtapStatus.ERR_UNSUPPORTED_ALGORITHM) {
                         runCatching { sendEncryptedFrame(sourceChannel, byteArrayOf(0x00)) }
                         sourceChannel.close()
                         onSuccess(Ctap2Response.ErrorResponse(e.statusCode))
