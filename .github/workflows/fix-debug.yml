@@ -35,13 +35,8 @@ jobs:
         with:
           java-version: '21'
           distribution: 'temurin'
-
-      - name: Setup Gradle
-        # Pin setup-gradle to v5 to stay on MIT-licensed caching without v6 proprietary terms
-        uses: gradle/actions/setup-gradle@v5
-        with:
-          # Provision Gradle 9.9.3 explicitly on PATH since wrapper scripts are omitted from the repository
-          gradle-version: '9.9.3'
+          # Cache Gradle dependencies and wrapper distribution via official setup-java without third-party Actions
+          cache: 'gradle'
 
       - name: Decode Debug Keystore
         env:
@@ -67,7 +62,11 @@ jobs:
           # Force default Google tunnel domain (0) and default Android debug keystore without touching release secrets
           CUSTOM_TUNNEL_ID: '0'
         run: |
-          gradle assembleDebug --stacktrace --no-daemon
+          # Launch the committed Gradle Wrapper JAR directly via JDK 21 since root wrapper scripts are omitted
+          java -Xmx64m -Xms64m -Dorg.gradle.appname=gradle \
+            -classpath gradle/wrapper/gradle-wrapper.jar \
+            org.gradle.wrapper.GradleWrapperMain \
+            assembleDebug --stacktrace --no-daemon
           mv app/build/outputs/apk/debug/app-debug.apk "app/build/outputs/apk/debug/librecable-debug-${SHORT_SHA}.apk"
 
       - name: Upload Debug APK

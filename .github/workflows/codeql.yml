@@ -36,12 +36,8 @@ jobs:
         with:
           java-version: '21'
           distribution: 'temurin'
-
-      - name: Setup Gradle
-        if: matrix.language == 'java-kotlin'
-        uses: gradle/actions/setup-gradle@v5
-        with:
-          gradle-version: '9.9.3'
+          # Cache Gradle dependencies and wrapper distribution via official setup-java without third-party Actions
+          cache: 'gradle'
 
       - name: Initialize CodeQL
         uses: github/codeql-action/init@v4
@@ -55,7 +51,13 @@ jobs:
         shell: bash
         env:
           CUSTOM_TUNNEL_ID: '0'
-        run: gradle :app:compileReleaseKotlin :app:compileReleaseJavaWithJavac --no-build-cache --stacktrace --no-daemon
+        # Launch the committed Gradle Wrapper JAR directly via JDK 21 so CodeQL traces compilation without third-party Actions
+        run: >-
+          java -Xmx64m -Xms64m -Dorg.gradle.appname=gradle
+          -classpath gradle/wrapper/gradle-wrapper.jar
+          org.gradle.wrapper.GradleWrapperMain
+          :app:compileReleaseKotlin :app:compileReleaseJavaWithJavac
+          --no-build-cache --stacktrace --no-daemon
 
       - name: Perform CodeQL Analysis
         uses: github/codeql-action/analyze@v4
