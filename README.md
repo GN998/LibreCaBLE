@@ -1,11 +1,11 @@
 # LibreCaBLE
 
 ![Android 14+](https://img.shields.io/badge/Android-14%2B%20(API%2034%2B)-3DDC84?logo=android&logoColor=white)
+![Google Play Services: Not Required](https://img.shields.io/badge/Google_Play_Services-Not_Required-brightgreen)
 ![License: GPLv3](https://img.shields.io/badge/License-GPLv3-blue.svg)
-![GMS-Free](https://img.shields.io/badge/GMS-Free-brightgreen)
 ![Vibe Coded](https://img.shields.io/badge/LLM-Vibe_Coded-orange)
 
-A lightweight, standalone FIDO2 hybrid transport (`caBLE v2` / CTAP 2.3 §11.5) and Proximity Exchange Protocol (PXP) passkey bridge for Android 14+ (API 34+). Built with zero Google Play Services dependencies, it works on **both standard Android devices and GMS-free custom ROMs** as either an **Authenticator** (scanning another device's QR code) or a **Client Platform** (displaying a QR code for another device to scan).
+A lightweight, standalone FIDO2 hybrid transport (CTAP 2.3 §11.5 / PXP v1.0, historically `caBLE v2`) passkey bridge for Android 14+ (API 34+). Works on **both stock Android devices and custom ROMs**—with **no Google Play Services required**—as an **Authenticator** (scan QR) or a **Client Platform** (display QR).
 
 <p align="center">
   <img src="docs/demo.webp" width="320" alt="LibreCaBLE Demo" />
@@ -13,29 +13,27 @@ A lightweight, standalone FIDO2 hybrid transport (`caBLE v2` / CTAP 2.3 §11.5) 
 
 ## Features
 
-* **Authenticator Mode (Scan QR)**: Handles `FIDO:/` URIs via `VIEW` intents, advertises `0xFFF9` BLE proximity EIDs, and forwards CTAP2 requests to Android's `CredentialManager` with privileged `origin` and `clientDataHash` binding.
-* **Client Platform Mode (Display QR)**: Implements `CredentialProviderService` to generate digit-encoded `FIDO:/` QR codes, scan `0xFFF9` BLE advertisements, bind caller origins (verifying browsers via `privileged_apps.json` and deriving `android:apk-key-hash` for native apps), and assemble WebAuthn responses (`COSE_Key` to SPKI, `credProps`, and `prf`).
-* **Transport & Protocol**:
-  * **Dual Transport**: Direct BLE L2CAP Connection-oriented Channels (CoC, requires BLE 5.0 Extended Advertising) and WebSocket relay tunnels—Authenticator prepares both channels concurrently and locks onto the first authenticated handshake, while Client tries L2CAP first with automatic WebSocket fallback. Supports tunnel domain IDs `0` and `256–65535` (Client Mode also resolves `1`).
-  * **Cryptography & Codec**: `Noise_KNpsk0_P256_AESGCM_SHA256` handshakes, zero-dependency CTAP2 canonical CBOR codec (`MakeCredential`, `GetAssertion`, `GetInfo`, `Selection`), and WebAuthn `prf` extension support.
+* **Authenticator Mode (Scan QR)**: Handles `FIDO:/` `VIEW` intents, advertises `0xFFF9` BLE proximity EIDs, and forwards CTAP2 requests to Android `CredentialManager` with privileged `origin` and `clientDataHash` binding.
+* **Client Platform Mode (Display QR)**: Implements `CredentialProviderService` to display digit-encoded `FIDO:/` QR codes, scan `0xFFF9` BLE adverts, verify callers (`privileged_apps.json` for browsers; `android:apk-key-hash` + HTTPS Digital Asset Links for native apps), and assemble WebAuthn responses (SPKI for EC2 P-256/P-384/P-521, Ed25519, RSA, and ML-DSA-44/65/87; `credProps`; `prf`).
+* **Dual Transport & Crypto**: Supports direct BLE L2CAP CoC (requires BLE Extended Advertising) and the WebSocket tunnel service (`0`, `256–65535`; Client also resolves `1`), with concurrent channel preparation on Authenticator and automatic L2CAP-to-WebSocket fallback on Client. Uses `Noise_KNpsk0_P256_AESGCM_SHA256` and a zero-dependency canonical CTAP2 CBOR codec.
 
-## Requirements & Usage
+## Installation & Usage
 
-1. **System**: Android 14+ (API 34+) with Bluetooth enabled. Grant Nearby Devices (Bluetooth) permissions when prompted.
-2. **Authenticator Mode (Scan a PC/Device QR Code)**:
-   * Your local `CredentialManager` provider must trust LibreCaBLE to permit `CREDENTIAL_MANAGER_SET_ORIGIN`:
-     * **[Authnkey](https://github.com/mimi89999/Authnkey)**: Works out of the box (does not currently support `prf`).
-     * **[Bitwarden](https://github.com/bitwarden/android)**: Confirm the local trust prompt shown during authentication.
-     * **Other providers**: Require official provider allowlisting, or adding the following entry to an open-source provider's allowlist and compiling/self-signing it:
-       * **Package Name**: `com.dev.fido.bridge`
-       * **SHA-256 Fingerprint**: `86:44:E2:17:76:07:C7:5C:BC:B7:E3:DE:0E:AB:3E:BB:E6:3B:0B:59:56:BC:1C:A0:DB:EC:53:3E:49:31:1F:E1`
-   * Use a QR scanner app that dispatches `VIEW` intents for `FIDO:/` URIs (such as [Binary Eye](https://github.com/markusfisch/BinaryEye)).
-3. **Client Platform Mode (Sign in on This Device)**:
-   * Enable **LibreCaBLE** in Android *Settings > Passwords & passkeys* (or via **⋮ > Enable Client Provider**).
-   * Select **Scan QR code** (under **LibreCaBLE**) in the system Passkey prompt and scan it with your authenticator device.
-4. **Tunnel Domain Settings** (Authenticator Mode, **⋮ > Extended Domain Settings**):
-   * Try setting `0` (Google) first.
-   * If unreachable, restore the default (tap **Delete**) or specify a custom ID (`256–65535`).
+1. **Install**: Download the signed APK from **GitHub Releases** (requires **Android 14+** with Bluetooth enabled; grant Nearby Devices permissions when prompted).
+2. **Authenticator Mode (Scan QR)**:
+   * Your local `CredentialManager` provider must permit `CREDENTIAL_MANAGER_SET_ORIGIN` for LibreCaBLE:
+     * **[Authnkey](https://github.com/mimi89999/Authnkey)**: Works out of the box (no `prf` support yet).
+     * **[Bitwarden](https://github.com/bitwarden/android)**: Confirm the local trust prompt during authentication.
+     * **[Monica](https://github.com/Monica-Pass/Monica)**: Works out of the box.
+     * **Other providers**: Must officially allowlist LibreCaBLE or support local user trust; for open-source providers, you can add this entry and rebuild:
+       * **Package**: `com.dev.fido.bridge`
+       * **SHA-256**: `86:44:E2:17:76:07:C7:5C:BC:B7:E3:DE:0E:AB:3E:BB:E6:3B:0B:59:56:BC:1C:A0:DB:EC:53:3E:49:31:1F:E1`
+   * Use a QR scanner that dispatches `VIEW` intents for `FIDO:/` URIs (e.g., [Binary Eye](https://github.com/markusfisch/BinaryEye)).
+3. **Client Platform Mode (Display QR)**:
+   * Enable **LibreCaBLE** in *Settings > Passwords & passkeys* (or via **⋮ > Enable Client Provider**).
+   * Select **Scan QR code** under **LibreCaBLE** in the system Passkey prompt and scan it with your authenticator device.
+4. **Extended Domain Settings** (Authenticator Mode, **⋮ > Extended Domain Settings**):
+   * Try `0` (Google) first; if unreachable, tap **Delete** to restore the default or enter a custom ID (`256–65535`).
 
 ## Feature Support
 
@@ -44,29 +42,44 @@ A lightweight, standalone FIDO2 hybrid transport (`caBLE v2` / CTAP 2.3 §11.5) 
 | Feature | Authenticator | Client | Notes |
 | :--- | :---: | :---: | :--- |
 | QR-Initiated (`FIDO:/` URI) | ✅ | ✅ | Stateless PXP v1.0 / CTAP 2.3 (`KNpsk0`) |
-| BLE (`0xFFF9`) & L2CAP CoC | ✅ | ✅ | L2CAP CoC requires BLE Extended Advertising |
-| Tunnel Service (WebSockets) | ✅ | ✅ | `encodedTunnelServerDomain` (`0`, `256–65535`; Client: also `1`) |
-| Privileged Caller & Origin | ✅ | ✅ | `CREDENTIAL_MANAGER_SET_ORIGIN`, `privileged_apps.json`, `android:apk-key-hash` |
-| `MakeCredential` & `GetAssertion` | ✅ | ✅ | `rk` & non-`rk`; Auth handles `pre-flight` (`up=false`) |
-| Post-Handshake & `GetInfo` (`0x04`) | ✅ | ✅ | Post-handshake `authenticatorGetInfo` + `0x04` |
-| Built-in UV (`uv` / `alwaysUv`) | ✅ | ✅ | Via Android `CredentialManager` (no `clientPin`) |
-| Attestation (`none` / `indirect` / `direct`) | ✅ | ✅ | Direct pass-through; Client strips `attStmt` on `"none"` |
-| `prf` Extension | ✅ | ✅ | `eval` / `evalByCredential` (native hybrid `prf`) |
+| BLE (`0xFFF9`) & L2CAP CoC | ✅ | ✅ | L2CAP CoC requires BLE Extended Advertising (Bluetooth 5.0+) |
+| Tunnel Service (WebSockets) | ✅ | ✅ | `encodedTunnelServerDomain`: `0`, `256–65535` (Client: also `1`) |
+| Privileged Caller & Origin | ✅ | ✅ | `CREDENTIAL_MANAGER_SET_ORIGIN`, `privileged_apps.json`, `android:apk-key-hash` + `assetlinks.json` |
+| `MakeCredential` & `GetAssertion` | ✅ | ✅ | Discoverable (`rk`) & non-discoverable; Auth intercepts silent pre-flight (`up=false`) |
+| Post-Handshake & `GetInfo` (`0x04`) | ✅ | ✅ | Post-handshake `authenticatorGetInfo` + `0x04`; advertises `hybrid`/`internal`/`nfc`/`usb` |
+| Built-in UV (`uv` / `alwaysUv`) | ✅ | ✅ | Via Android `CredentialManager` (no `clientPin` / `pinUvAuthProtocols`) |
+| Attestation (`none` / `indirect` / `direct`) | ✅ | ✅ | Direct pass-through; Client replaces `"none"` with `fmt: "none"`, `attStmt: {}` (preserves 16-byte AAGUID) |
+| Public Key Formats (SPKI) | — | ✅ | EC2 (`P-256`/`P-384`/`P-521`), Ed25519, RSA, ML-DSA-44/65/87 (RFC 9881) |
+| `prf` Extension | ✅ | ✅ | Hybrid `prf` on the wire (not `hmac-secret`); Auth bridges via `prfAlreadyHashed` and ignores empty `{}` probes |
 | `Selection` (`0x0B`) | ✅ | — | `authenticatorSelection` (satisfied by QR scan) |
 | `credProps` Extension | — | ✅ | Client-only WebAuthn extension (reports `rk`) |
-| State-Assisted (`NKpsk0`) & NFC PXP | ❌ | ❌ | No persistent `linking information` or NDEF URI |
+| State-Assisted (`NKpsk0`) & NFC PXP | ❌ | ❌ | No persistent `linking information` or NFC APDU (`SELECT` / `PUT DATA`) invocation; `update` (`0x02`) validated & ignored |
+| Digital Credentials (`0x03` / `dc`) | ❌ | ❌ | Post-handshake Key 3 advertises `["ctap"]` only; JSON-based messages (`0x03`) rejected |
 | Large Blobs (`largeBlob` / `0x0C`) | ❌ | ❌ | No `largeBlob`, `largeBlobKey`, or `authenticatorLargeBlobs` |
 | Enterprise Attestation (`enterprise` / `ep`) | ❌ | ❌ | Requires vendor/MDM policy; Auth rejects `enterpriseAttestation` |
 
+## Troubleshooting
+
+<details>
+<summary>Common issues & expected behaviors</summary>
+
+* **Provider rejects authentication (`SecurityException` / Operation Denied)**: Your local provider has not allowlisted `com.dev.fido.bridge` (or your self-signed SHA-256 fingerprint) for `CREDENTIAL_MANAGER_SET_ORIGIN`.
+* **Cannot screenshot Client QR code**: Expected; `ClientQrPromptActivity` sets `FLAG_SECURE` to protect the ephemeral `FIDO:/` secret.
+* **Falls back to WebSocket instead of BLE L2CAP**: Either device lacks BLE Extended Advertising, or L2CAP setup exceeded 2.6 s.
+* **Timeouts**: 60 s handshake timeout (Authenticator), 90 s ceremony timeout (Client); QR codes older than 120 s are flagged as potentially expired in launcher mode.
+* **Missing in same-device tests**: Expected; `BridgeCredentialProviderService` ignores requests from its own package to prevent self-looping.
+
+</details>
+
+## Security, Privacy & Build Provenance
+
+* **Trusted Releases**: Official APKs (`v1.5.2+`) are built via GitHub Actions and locked as GitHub Immutable Releases.
+* **Disclaimer**: Experimental Proof of Concept without formal security audits. Not affiliated with, endorsed by, or sponsored by the FIDO Alliance, Google, or the microG Project.
+
 ## License & Acknowledgments
 
-Licensed under the [GNU General Public License v3.0 (GPLv3)](LICENSE).
+Licensed under [GPLv3](LICENSE).
 
 * **[microG GmsCore](https://github.com/microg/GmsCore/)**: Protocol logic inspired by microG GmsCore ([Apache 2.0](https://github.com/microg/GmsCore/blob/master/LICENSE)).
-* **[FIDO Alliance](https://fidoalliance.org/) & [W3C](https://www.w3.org/TR/webauthn-3/)**: CTAP 2.3, PXP, and WebAuthn specifications.
+* **[FIDO Alliance](https://fidoalliance.org/) & [W3C](https://www.w3.org/TR/webauthn-3/)**: CTAP 2.3, PXP, and WebAuthn specifications. 
 * github & linuxdo
-
-## Security & Build Provenance
-
-* **Trusted Releases**: Starting from `v1.5.2`, official APKs are built via GitHub Actions and locked via GitHub Immutable Releases.
-* **Disclaimer**: LibreCaBLE is an experimental Proof of Concept without formal security audits. It is **not affiliated with, endorsed by, or sponsored by** the FIDO Alliance, Google, or the microG Project.
