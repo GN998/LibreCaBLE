@@ -69,14 +69,13 @@ object ClientCtapCodec {
                 if (request.userVerification == "required" && !supportsBuiltInUv) {
                     throw CtapCodecException(CtapStatus.ERR_UNSUPPORTED_OPTION, "Authenticator does not support built-in user verification")
                 }
-                // Filter pubKeyCredParams against integer COSE algorithms in peer GetInfo (key 10) when advertised
-                val effectiveParams = (infoMap?.get(10L) as? List<*>)?.takeIf { it.isNotEmpty() }?.let { rawAlgs ->
-                    val peerAlgs = rawAlgs.mapNotNullTo(HashSet()) { entry ->
-                        (entry as? Map<*, *>)?.takeIf { it["type"] == "public-key" }?.get("alg") as? Long
-                    }
-                    request.pubKeyCredParams.filter { it["type"] == "public-key" && (it["alg"] as? Long) in peerAlgs }
-                        .ifEmpty { throw CtapCodecException(CtapStatus.ERR_UNSUPPORTED_ALGORITHM, "No common public-key algorithm") }
-                } ?: request.pubKeyCredParams
+                // Filter pubKeyCredParams to "public-key" entries and intersect with peer GetInfo algorithms (key 10) when advertised
+                val peerAlgs = (infoMap?.get(10L) as? List<*>)?.mapNotNullTo(HashSet()) { entry ->
+                    (entry as? Map<*, *>)?.takeIf { it["type"] == "public-key" }?.get("alg") as? Long
+                }?.takeIf { it.isNotEmpty() }
+                val effectiveParams = request.pubKeyCredParams
+                    .filter { it["type"] == "public-key" && (peerAlgs == null || (it["alg"] as? Long) in peerAlgs) }
+                    .ifEmpty { throw CtapCodecException(CtapStatus.ERR_UNSUPPORTED_ALGORITHM, "No supported public-key algorithm") }
                 val effectiveRk = supportsRk && (request.residentKey == "required" || request.residentKey == "preferred")
                 val effectiveUv = supportsBuiltInUv && (request.userVerification == "required" || request.userVerification == "preferred")
                 val map = buildMap<Long, Any> {

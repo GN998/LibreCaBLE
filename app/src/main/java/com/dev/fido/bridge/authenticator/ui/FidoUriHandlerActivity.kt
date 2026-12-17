@@ -151,8 +151,31 @@ class FidoUriHandlerActivity : AppCompatActivity() {
             }
         })
 
+        // Instantiate session components unconditionally in onCreate as constructors perform
+        // no privileged Bluetooth IPC, eliminating half-initialized singleTop lifecycle states.
+        val hybridBleAdvertiser = HybridBleAdvertiser(
+            advertiserProvider = { bluetoothAdapter?.bluetoothLeAdvertiser },
+            adapterProvider = { bluetoothAdapter }
+        )
+        val transportManager = TransportManager(
+            bleAdvertiser = hybridBleAdvertiser,
+            adapterProvider = { bluetoothAdapter }
+        )
+        sessionController = BridgeSessionController(this, transportManager).apply {
+            onStatusUpdate = { status ->
+                updateStatus(status)
+            }
+            onSessionTerminated = {
+                activeFidoUri = null
+                // Evict the QR scan task from Recents upon completion, cancellation, or error to return cleanly to the scanner
+                if (isQrScanMode) {
+                    finishAndRemoveTask()
+                }
+            }
+        }
+
         applyUiMode(intent?.dataString != null)
-        checkAndRequestPermissions()
+        handleIntent(intent)
     }
 
     /**
@@ -273,51 +296,13 @@ class FidoUriHandlerActivity : AppCompatActivity() {
         dialog.show()
     }
 
-    private fun checkAndRequestPermissions() {
-        val missing = arrayOf(Manifest.permission.BLUETOOTH_ADVERTISE, Manifest.permission.BLUETOOTH_CONNECT)
-            .filter { ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED }
-
-        if (missing.isNotEmpty()) {
-            ActivityCompat.requestPermissions(this, missing.toTypedArray(), PERMISSION_REQUEST_CODE)
-        } else {
-            initializeController()
-            handleIntent(intent)
-        }
-    }
-
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         if (requestCode == PERMISSION_REQUEST_CODE) {
             if (grantResults.isNotEmpty() && grantResults.all { it == PackageManager.PERMISSION_GRANTED }) {
-                initializeController()
                 handleIntent(intent)
             } else {
                 updateStatus("Bluetooth permission required.", resetTerminal = true)
-            }
-        }
-    }
-
-    private fun initializeController() {
-        if (::sessionController.isInitialized) return
-
-        val hybridBleAdvertiser = HybridBleAdvertiser(
-            advertiserProvider = { bluetoothAdapter?.bluetoothLeAdvertiser },
-            adapterProvider = { bluetoothAdapter }
-        )
-        val transportManager = TransportManager(
-            bleAdvertiser = hybridBleAdvertiser,
-            adapterProvider = { bluetoothAdapter }
-        )
-        sessionController = BridgeSessionController(this, transportManager).apply {
-            onStatusUpdate = { status ->
-                updateStatus(status)
-            }
-            onSessionTerminated = {
-                activeFidoUri = null
-                // Evict the QR scan task from Recents upon completion, cancellation, or error to return cleanly to the scanner
-                if (isQrScanMode) {
-                    finishAndRemoveTask()
-                }
             }
         }
     }
@@ -329,13 +314,22 @@ class FidoUriHandlerActivity : AppCompatActivity() {
         // Clean up any lingering QR scan session if the user relaunches the app from the home screen launcher icon
         if (!hasUri && activeFidoUri != null) {
             activeFidoUri = null
-            if (::sessionController.isInitialized) sessionController.stopSession()
+            sessionController.stopSession()
         }
         applyUiMode(hasUri)
-        if (::sessionController.isInitialized) handleIntent(intent)
+        handleIntent(intent)
     }
 
     private fun handleIntent(intent: Intent?) {
+        // Enforce runtime BLE permissions at the single intent-dispatch boundary so both cold starts
+        // and singleTop onNewIntent scans request or fail fast instead of stalling on Connecting.
+        val missing = arrayOf(Manifest.permission.BLUETOOTH_ADVERTISE, Manifest.permission.BLUETOOTH_CONNECT)
+            .filter { ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED }
+        if (missing.isNotEmpty()) {
+            ActivityCompat.requestPermissions(this, missing.toTypedArray(), PERMISSION_REQUEST_CODE)
+            return
+        }
+
         val adapter = bluetoothAdapter
         if (adapter == null || !adapter.isEnabled) {
             updateStatus("Enable Bluetooth and try again.", resetTerminal = true)
@@ -397,13 +391,13 @@ class FidoUriHandlerActivity : AppCompatActivity() {
         // without re-stopping sessions that already completed via onSessionTerminated.
         if (isFinishing && activeFidoUri != null) {
             activeFidoUri = null
-            if (::sessionController.isInitialized) sessionController.stopSession()
+            sessionController.stopSession()
         }
     }
 
     override fun onDestroy() {
         super.onDestroy()
         activeFidoUri = null
-        if (::sessionController.isInitialized) sessionController.stopSession()
+        sessionController.stopSession()
     }
 }

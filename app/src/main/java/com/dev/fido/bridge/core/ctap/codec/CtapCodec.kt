@@ -32,12 +32,6 @@ fun Boolean?.toWebAuthnUv(): String = "required"
 
 object CtapCodec {
 
-    // Include standard and post-quantum COSE algorithms across CTAP 2.0-2.3 so modern credential providers can negotiate newer key types while still rejecting bogus conformance probes pre-UI
-    internal val SUPPORTED_COSE_ALGORITHMS = setOf(
-        -7L, -8L, -9L, -35L, -36L, -37L, -38L, -39L, -47L,
-        -48L, -49L, -50L, -257L, -258L, -259L, -65535L
-    )
-
     fun decodeRequest(rawPayload: ByteArray): Ctap2Request {
         if (rawPayload.isEmpty()) {
             throw CtapCodecException(CtapStatus.ERR_INVALID_CBOR, "Empty CTAP payload")
@@ -119,58 +113,42 @@ object CtapCodec {
         } ?: ""
 
         val pubKeyCredParamsRaw = map.requireField<List<*>>(4L, "pubKeyCredParams")
-
-        // Validate every pubKeyCredParams element and ensure at least one supported public-key algorithm is present per CTAP 2.3 §6.1.2 Step 3
-        val pubKeyCredParams = pubKeyCredParamsRaw.map { item ->
+        // Validate every element per CTAP 2.3 §6.1.2 Step 3.1 and retain 32-bit "public-key" COSE algorithms for CredentialManager
+        val pubKeyCredParams = pubKeyCredParamsRaw.mapNotNull { item ->
             val paramMap = item as? Map<*, *>
                 ?: throw CtapCodecException(CtapStatus.ERR_CBOR_UNEXPECTED_TYPE, "pubKeyCredParams element must be a map")
             val type = paramMap.requireField<String>("type", "pubKeyCredParams.type", CtapStatus.ERR_INVALID_CBOR)
-            // Enforce CBOR integer type for COSEAlgorithmIdentifier per CTAP 2.3 §6.1
             val alg = paramMap.requireField<Long>("alg", "pubKeyCredParams.alg", CtapStatus.ERR_INVALID_CBOR)
-
-            mapOf(
-                "type" to type,
-                "alg" to alg
-            )
-        }
-        if (pubKeyCredParams.none { it["type"] == "public-key" && it["alg"] in SUPPORTED_COSE_ALGORITHMS }) {
-            throw CtapCodecException(CtapStatus.ERR_UNSUPPORTED_ALGORITHM, "No supported public-key algorithm in pubKeyCredParams")
+            if (type == "public-key" && alg in Int.MIN_VALUE.toLong()..Int.MAX_VALUE.toLong()) {
+                mapOf("type" to type, "alg" to alg)
+            } else {
+                null
+            }
         }
 
-        // Extract excludeList (key 5) to prevent duplicate credential registration on the authenticator
         val excludeList = parseDescriptorList(map[5L], "excludeList")
-
-        // Extract optional PRF extension input from extensions map (key 6) per WebAuthn Level 3 §10.1.4
         val prf = parsePrfExtensionInput(map[6L], "MakeCredential.extensions")
-
-        // Extract and strictly type-check options (key 7) such as resident key (rk) and user verification (uv) requirements per CTAP 2.3 §6.1.2
         val options = parseOptionsMap(map[7L], "MakeCredential.options")
+        val rawEp = map[10L]
+        if (rawEp != null && (rawEp !is Long || rawEp < 0L)) {
+            throw CtapCodecException(CtapStatus.ERR_CBOR_UNEXPECTED_TYPE, "enterpriseAttestation must be a CBOR unsigned integer")
+        }
+        map[11L]?.let { rawFormats ->
+            if (rawFormats !is List<*> || rawFormats.any { it !is String }) {
+                throw CtapCodecException(CtapStatus.ERR_CBOR_UNEXPECTED_TYPE, "attestationFormatsPreference must be a text string array")
+            }
+        }
 
-        // Reject only "up"=false in MakeCredential to maintain forward compatibility with CTAP 2.1+ platforms that explicitly send "up"=true per CTAP 2.3 §6.1.2 Step 5
+        // Enforce CTAP 2.3 §6.1.2 preconditions in normative order (Step 2 -> Step 3 -> Step 5 -> Step 9) after CBOR type checks
+        validatePinUvAuthFields(map, paramKey = 8L, protocolKey = 9L)
+        if (pubKeyCredParams.isEmpty()) {
+            throw CtapCodecException(CtapStatus.ERR_UNSUPPORTED_ALGORITHM, "No public-key algorithm in pubKeyCredParams")
+        }
         if (options?.get("up") == false) {
             throw CtapCodecException(CtapStatus.ERR_INVALID_OPTION, "Option 'up'=false is not valid in MakeCredential")
         }
-
-        // Reject unsupported pinUvAuthParam (key 8) / pinUvAuthProtocol (key 9) per CTAP 2.3 §6.1.2 Step 2
-        validatePinUvAuthFields(map, paramKey = 8L, protocolKey = 9L)
-
-        // Reject enterpriseAttestation (key 10) since "ep" option is not advertised per CTAP 2.3 §6.1.2 Step 9.1
-        map[10L]?.let { rawEp ->
-            val ep = rawEp as? Long
-                ?: throw CtapCodecException(CtapStatus.ERR_CBOR_UNEXPECTED_TYPE, "enterpriseAttestation must be a CBOR unsigned integer")
-            if (ep < 0L) {
-                throw CtapCodecException(CtapStatus.ERR_CBOR_UNEXPECTED_TYPE, "enterpriseAttestation must be non-negative")
-            }
+        if (rawEp != null) {
             throw CtapCodecException(CtapStatus.ERR_INVALID_PARAMETER, "Enterprise attestation is not supported")
-        }
-
-        // Type-check optional attestationFormatsPreference (key 11) per CTAP 2.3 §6.1 & §8
-        map[11L]?.let { rawFormats ->
-            val formatList = rawFormats as? List<*>
-                ?: throw CtapCodecException(CtapStatus.ERR_CBOR_UNEXPECTED_TYPE, "attestationFormatsPreference must be a CBOR array")
-            if (formatList.any { it !is String }) {
-                throw CtapCodecException(CtapStatus.ERR_CBOR_UNEXPECTED_TYPE, "attestationFormatsPreference elements must be text strings")
-            }
         }
 
         return Ctap2Request.MakeCredential(
@@ -203,18 +181,15 @@ object CtapCodec {
         // Extract optional PRF extension input from extensions map (key 4) per WebAuthn Level 3 §10.1.4
         val prf = parsePrfExtensionInput(map[4L], "GetAssertion.extensions")
 
-        // Validate CTAP2 options (key 5) per CTAP 2.3 §6.2.2 Step 4
+        // Type-check options (key 5) and pinUvAuth fields (keys 6-7) before enforcing CTAP 2.3 §6.2.2 Step 2 -> Step 4 order
         val options = parseOptionsMap(map[5L], "GetAssertion.options")
+        validatePinUvAuthFields(map, paramKey = 6L, protocolKey = 7L)
         if (options?.containsKey("rk") == true) {
-            // Reject prohibited "rk" option in GetAssertion per CTAP 2.3 §6.2.2 Step 4.4
             throw CtapCodecException(CtapStatus.ERR_UNSUPPORTED_OPTION, "Option 'rk' is not supported in GetAssertion")
         }
         val uvFlag = options?.get("uv")
         // Default "up" to true when absent per CTAP 2.3 §6.2.2 Step 4.5
         val upFlag = options?.get("up") ?: true
-
-        // Reject unsupported pinUvAuthParam (key 6) / pinUvAuthProtocol (key 7) per CTAP 2.3 §6.2.2 Step 2
-        validatePinUvAuthFields(map, paramKey = 6L, protocolKey = 7L)
 
         return Ctap2Request.GetAssertion(
             rpId = rpId,
