@@ -14,7 +14,7 @@
 
     <application
         android:name=".BridgeApplication"
-        android:allowBackup="true"
+        android:allowBackup="false"
         android:icon="@mipmap/ic_launcher"
         android:label="LibreCaBLE"
         android:supportsRtl="true"
