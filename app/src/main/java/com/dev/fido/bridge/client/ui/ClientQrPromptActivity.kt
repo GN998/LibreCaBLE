@@ -19,6 +19,7 @@ import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
+import androidx.activity.OnBackPressedCallback
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
@@ -48,6 +49,7 @@ import androidx.credentials.exceptions.publickeycredential.GetPublicKeyCredentia
 import androidx.credentials.provider.PendingIntentHandler
 import com.dev.fido.bridge.client.ctap.ClientWebAuthnAssembler
 import com.dev.fido.bridge.client.ctap.PreparedClientCeremony
+import com.dev.fido.bridge.client.provider.BridgeCredentialProviderService
 import com.dev.fido.bridge.client.provider.PrivilegedAllowlist
 import com.dev.fido.bridge.client.qr.HybridQrGenerator
 import com.dev.fido.bridge.client.qr.QrBitmapRenderer
@@ -83,10 +85,12 @@ class ClientQrPromptActivity : AppCompatActivity() {
     private lateinit var statusView: TextView
     private lateinit var transportManager: ClientTransportManager
     private lateinit var serviceIntent: Intent
+    private lateinit var authorizeCeremony: suspend () -> PreparedClientCeremony
     private val ceremonyScope = CoroutineScope(Dispatchers.Main.immediate + SupervisorJob())
 
     private var isCreateMode = false
     private var isAuthorizing = false
+    private var isResultSettled = false
     private val PERMISSION_REQ_CODE = 2001
 
     private val bluetoothAdapter: BluetoothAdapter?
@@ -117,12 +121,38 @@ class ClientQrPromptActivity : AppCompatActivity() {
             }
         }
 
+        // Lock request mode and payload at the entry boundary so pre-ceremony failures and back gestures emit type-matched exceptions
+        isCreateMode = intent?.action == BridgeCredentialProviderService.ACTION_CLIENT_CREATE_PASSKEY
+        authorizeCeremony = try {
+            resolveCeremony()
+        } catch (e: Exception) {
+            Log.e("ClientQrPrompt", "Failed to parse CredentialProvider request", e)
+            failCeremony(e.message ?: "Invalid WebAuthn request")
+            return
+        } ?: run {
+            failCeremony("No valid PublicKeyCredential request found in intent.")
+            return
+        }
+
+        // Pre-populate a type-matched cancellation result so any system-driven dismissal avoids returning an empty RESULT_CANCELED
+        setExceptionResult(
+            CreateCredentialCancellationException("User dismissed QR code prompt"),
+            GetCredentialCancellationException("User dismissed QR code prompt")
+        )
+        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                cancelCeremony()
+            }
+        })
+
         buildBottomSheetUi()
         checkPermissionsAndStartCeremony()
     }
 
     private fun buildBottomSheetUi() {
-        titleView = createSheetTitleTextView()
+        titleView = createSheetTitleTextView().apply {
+            text = if (isCreateMode) "Create Passkey" else "Sign In"
+        }
 
         val qrSize = dp(230)
         val qrPadding = dp(12)
@@ -246,7 +276,7 @@ class ClientQrPromptActivity : AppCompatActivity() {
         ceremonyScope.launch {
             isAuthorizing = true
             val prepared = try {
-                extractAndPrepareCeremony()
+                authorizeCeremony()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: SecurityException) {
@@ -261,18 +291,12 @@ class ClientQrPromptActivity : AppCompatActivity() {
                 isAuthorizing = false
             }
 
-            if (prepared == null) {
-                failCeremony("No valid PublicKeyCredential request found in intent.")
-                return@launch
-            }
             if (isFinishing || isDestroyed) return@launch
 
             val adapter = bluetoothAdapter?.takeIf { it.isEnabled } ?: run {
                 failCeremony("Bluetooth is turned off. Please enable Bluetooth and try again.")
                 return@launch
             }
-
-            titleView.text = if (isCreateMode) "Create Passkey" else "Sign In"
 
             val qrSession = HybridQrGenerator.generateQrSession(
                 operationHint = prepared.operationHint,
@@ -318,22 +342,26 @@ class ClientQrPromptActivity : AppCompatActivity() {
         }
     }
 
-    private suspend fun extractAndPrepareCeremony(): PreparedClientCeremony? {
+    private fun resolveCeremony(): (suspend () -> PreparedClientCeremony)? {
+        PendingIntentHandler.retrieveProviderCreateCredentialRequest(intent)?.let { createReq ->
+            isCreateMode = true
+            val create = createReq.callingRequest as? CreatePublicKeyCredentialRequest ?: return null
+            return {
+                PrivilegedAllowlist.authorizeAndPrepare(this, createReq.callingAppInfo, create.clientDataHash) { origin, hash, pkg ->
+                    ClientWebAuthnAssembler.prepareMakeCredential(create.requestJson, origin, hash, pkg)
+                }
+            }
+        }
+
         PendingIntentHandler.retrieveProviderGetCredentialRequest(intent)?.let { getReq ->
             isCreateMode = false
             val option = getReq.credentialOptions
                 .filterIsInstance<GetPublicKeyCredentialOption>()
                 .firstOrNull() ?: return null
-            return PrivilegedAllowlist.authorizeAndPrepare(this, getReq.callingAppInfo, option.clientDataHash) { origin, hash, pkg ->
-                ClientWebAuthnAssembler.prepareGetAssertion(option.requestJson, origin, hash, pkg)
-            }
-        }
-
-        PendingIntentHandler.retrieveProviderCreateCredentialRequest(intent)?.let { createReq ->
-            isCreateMode = true
-            val create = createReq.callingRequest as? CreatePublicKeyCredentialRequest ?: return null
-            return PrivilegedAllowlist.authorizeAndPrepare(this, createReq.callingAppInfo, create.clientDataHash) { origin, hash, pkg ->
-                ClientWebAuthnAssembler.prepareMakeCredential(create.requestJson, origin, hash, pkg)
+            return {
+                PrivilegedAllowlist.authorizeAndPrepare(this, getReq.callingAppInfo, option.clientDataHash) { origin, hash, pkg ->
+                    ClientWebAuthnAssembler.prepareGetAssertion(option.requestJson, origin, hash, pkg)
+                }
             }
         }
 
@@ -341,10 +369,12 @@ class ClientQrPromptActivity : AppCompatActivity() {
     }
 
     private fun handleCtapResponse(prepared: PreparedClientCeremony, response: Ctap2Response) {
+        if (isResultSettled) return
         stopService(serviceIntent)
 
         when (response) {
             is Ctap2Response.GetAssertionResponse -> {
+                isResultSettled = true
                 val getAssertReq = prepared.ctapRequest as? Ctap2Request.GetAssertion
                 val responseJson = ClientWebAuthnAssembler.buildGetAssertionResponseJson(
                     response = response,
@@ -361,6 +391,7 @@ class ClientQrPromptActivity : AppCompatActivity() {
                 finish()
             }
             is Ctap2Response.MakeCredentialResponse -> {
+                isResultSettled = true
                 val makeCredReq = prepared.ctapRequest as? Ctap2Request.MakeCredential
                 val responseJson = ClientWebAuthnAssembler.buildMakeCredentialResponseJson(
                     response = response,
@@ -380,42 +411,33 @@ class ClientQrPromptActivity : AppCompatActivity() {
             is Ctap2Response.ErrorResponse -> {
                 val statusHex = "0x%02X".format(response.errorCode)
                 Log.w("ClientQrPrompt", "Authenticator returned CTAP error status: $statusHex")
-                val resultIntent = Intent()
                 // Map CTAP 2.3 §6 status codes to W3C WebAuthn Level 3 §5.1.3–5.1.4 DOM exceptions
                 // (reserve NotSupportedError strictly for 0x26 algorithm mismatch; map 0x2B rk/uv constraint failures to ConstraintError on create and NotAllowedError on get)
-                if (isCreateMode) {
-                    val exc = when (response.errorCode) {
+                finishWithError(
+                    when (response.errorCode) {
                         CtapStatus.ERR_OPERATION_DENIED -> CreateCredentialCancellationException("Operation denied on authenticator ($statusHex)")
                         CtapStatus.ERR_CREDENTIAL_EXCLUDED -> CreatePublicKeyCredentialDomException(InvalidStateError(), "Credential excluded ($statusHex)")
                         CtapStatus.ERR_UNSUPPORTED_ALGORITHM -> CreatePublicKeyCredentialDomException(NotSupportedError(), "Unsupported algorithm ($statusHex)")
                         CtapStatus.ERR_UNSUPPORTED_OPTION -> CreatePublicKeyCredentialDomException(ConstraintError(), "Unsupported authenticator option ($statusHex)")
                         else -> CreateCredentialUnknownException("Authenticator returned CTAP error $statusHex")
-                    }
-                    PendingIntentHandler.setCreateCredentialException(resultIntent, exc)
-                } else {
-                    val exc = when (response.errorCode) {
+                    },
+                    when (response.errorCode) {
                         CtapStatus.ERR_NO_CREDENTIALS -> NoCredentialException("No matching credentials on authenticator")
                         CtapStatus.ERR_OPERATION_DENIED -> GetCredentialCancellationException("Operation denied on authenticator ($statusHex)")
                         CtapStatus.ERR_UNSUPPORTED_ALGORITHM -> GetPublicKeyCredentialDomException(NotSupportedError(), "Unsupported algorithm ($statusHex)")
                         CtapStatus.ERR_UNSUPPORTED_OPTION -> GetPublicKeyCredentialDomException(NotAllowedError(), "Required user verification unavailable ($statusHex)")
                         else -> GetCredentialUnknownException("Authenticator returned CTAP error $statusHex")
                     }
-                    PendingIntentHandler.setGetCredentialException(resultIntent, exc)
-                }
-                setResult(RESULT_OK, resultIntent)
-                finish()
+                )
             }
             else -> failCeremony("Unexpected CTAP response type")
         }
     }
 
-    private fun finishWithError(
+    private fun setExceptionResult(
         createException: CreateCredentialException,
         getException: GetCredentialException
     ) {
-        ceremonyScope.cancel()
-        transportManager.stopSession()
-        stopService(serviceIntent)
         val resultIntent = Intent()
         if (isCreateMode) {
             PendingIntentHandler.setCreateCredentialException(resultIntent, createException)
@@ -423,6 +445,18 @@ class ClientQrPromptActivity : AppCompatActivity() {
             PendingIntentHandler.setGetCredentialException(resultIntent, getException)
         }
         setResult(RESULT_OK, resultIntent)
+    }
+
+    private fun finishWithError(
+        createException: CreateCredentialException,
+        getException: GetCredentialException
+    ) {
+        if (isResultSettled) return
+        isResultSettled = true
+        ceremonyScope.cancel()
+        transportManager.stopSession()
+        stopService(serviceIntent)
+        setExceptionResult(createException, getException)
         finish()
     }
 
