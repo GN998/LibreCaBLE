@@ -34,6 +34,7 @@ data class PreparedClientCeremony(
 object ClientWebAuthnAssembler {
 
     private val PRF_HASH_PREFIX = "WebAuthn PRF\u0000".toByteArray(Charsets.UTF_8)
+    private val PLACEHOLDER_CLIENT_DATA_JSON = "{}".toByteArray(Charsets.UTF_8)
 
     // Coerce JSON null and unknown userVerification strings to "preferred" per WebAuthn Level 3 §2.1.1 & §5.4
     private fun JSONObject?.optUserVerification(): String =
@@ -62,14 +63,8 @@ object ClientWebAuthnAssembler {
         val challengeB64 = json.getString("challenge")
         val uv = json.optUserVerification()
 
-        val clientDataBytes = buildClientDataJson(
-            type = "webauthn.get",
-            challengeBase64Url = challengeB64,
-            origin = origin,
-            packageName = packageName
-        )
-        val effectiveHash = providedClientDataHash?.takeIf { it.size == 32 }
-            ?: CryptoUtils.sha256(clientDataBytes)
+        val (clientDataBytes, effectiveHash) =
+            resolveClientData("webauthn.get", challengeB64, origin, providedClientDataHash, packageName)
 
         val allowList = json.optJSONArray("allowCredentials")?.toDescriptorList()
         val prfInput = json.optJSONObject("extensions")?.optJSONObject("prf")?.let { prfObj ->
@@ -141,14 +136,8 @@ object ClientWebAuthnAssembler {
             parseAndHashPrfInput(prfObj, allowList = null)
         }
 
-        val clientDataBytes = buildClientDataJson(
-            type = "webauthn.create",
-            challengeBase64Url = challengeB64,
-            origin = origin,
-            packageName = packageName
-        )
-        val effectiveHash = providedClientDataHash?.takeIf { it.size == 32 }
-            ?: CryptoUtils.sha256(clientDataBytes)
+        val (clientDataBytes, effectiveHash) =
+            resolveClientData("webauthn.create", challengeB64, origin, providedClientDataHash, packageName)
 
         val ctapReq = Ctap2Request.MakeCredential(
             clientDataHash = effectiveHash,
@@ -383,26 +372,35 @@ object ClientWebAuthnAssembler {
         }
     }
 
-    private fun buildClientDataJson(
+    private fun resolveClientData(
         type: String,
         challengeBase64Url: String,
         origin: String,
+        providedClientDataHash: ByteArray?,
         packageName: String?
-    ): ByteArray = buildString(128) {
-        // Serialize CollectedClientData with deterministic field order and CCDToString escaping per WebAuthn Level 3 §5.8.1.1
-        append("{\"type\":")
-        appendCcdString(type)
-        append(",\"challenge\":")
-        appendCcdString(challengeBase64Url)
-        append(",\"origin\":")
-        appendCcdString(origin)
-        append(",\"crossOrigin\":false")
-        if (!packageName.isNullOrEmpty()) {
-            append(",\"androidPackageName\":")
-            appendCcdString(packageName)
+    ): Pair<ByteArray, ByteArray> {
+        if (providedClientDataHash != null) {
+            // Fail closed on invalid privileged clientDataHash and emit a JSON placeholder per Android CredentialProvider guidance
+            require(providedClientDataHash.size == 32) { "clientDataHash must be 32 bytes" }
+            return PLACEHOLDER_CLIENT_DATA_JSON to providedClientDataHash
         }
-        append('}')
-    }.toByteArray(Charsets.UTF_8)
+        val clientDataBytes = buildString(128) {
+            // Serialize CollectedClientData with deterministic field order and CCDToString escaping per WebAuthn Level 3 §5.8.1.1
+            append("{\"type\":")
+            appendCcdString(type)
+            append(",\"challenge\":")
+            appendCcdString(challengeBase64Url)
+            append(",\"origin\":")
+            appendCcdString(origin)
+            append(",\"crossOrigin\":false")
+            if (!packageName.isNullOrEmpty()) {
+                append(",\"androidPackageName\":")
+                appendCcdString(packageName)
+            }
+            append('}')
+        }.toByteArray(Charsets.UTF_8)
+        return clientDataBytes to CryptoUtils.sha256(clientDataBytes)
+    }
 
     private fun StringBuilder.appendCcdString(value: String) {
         append('"')
