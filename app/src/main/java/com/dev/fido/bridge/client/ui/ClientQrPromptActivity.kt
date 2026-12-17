@@ -31,11 +31,9 @@ import androidx.credentials.GetCredentialResponse
 import androidx.credentials.GetPublicKeyCredentialOption
 import androidx.credentials.PublicKeyCredential
 import androidx.credentials.exceptions.CreateCredentialCancellationException
-import androidx.credentials.exceptions.CreateCredentialCustomException
 import androidx.credentials.exceptions.CreateCredentialException
 import androidx.credentials.exceptions.CreateCredentialUnknownException
 import androidx.credentials.exceptions.GetCredentialCancellationException
-import androidx.credentials.exceptions.GetCredentialCustomException
 import androidx.credentials.exceptions.GetCredentialException
 import androidx.credentials.exceptions.GetCredentialUnknownException
 import androidx.credentials.exceptions.NoCredentialException
@@ -464,12 +462,13 @@ class ClientQrPromptActivity : AppCompatActivity() {
         CreateCredentialCancellationException("User dismissed QR code prompt"),
         GetCredentialCancellationException("User dismissed QR code prompt")
     )
-
+    
+    // Emit standard *UnknownException instead of 3rd-party *CustomException so passkey callers do not drop non-DOM client failures
     private fun failCeremony(message: String, isSecurityError: Boolean = false) = finishWithError(
         if (isSecurityError) CreatePublicKeyCredentialDomException(SecurityError(), message)
-        else CreateCredentialCustomException("com.dev.fido.bridge.CLIENT_ERROR", message),
+        else CreateCredentialUnknownException(message),
         if (isSecurityError) GetPublicKeyCredentialDomException(SecurityError(), message)
-        else GetCredentialCustomException("com.dev.fido.bridge.CLIENT_ERROR", message)
+        else GetCredentialUnknownException(message)
     )
 
     override fun onStop() {
