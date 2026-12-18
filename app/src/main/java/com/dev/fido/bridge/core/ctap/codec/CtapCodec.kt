@@ -133,10 +133,12 @@ object CtapCodec {
         if (rawEp != null && (rawEp !is Long || rawEp < 0L)) {
             throw CtapCodecException(CtapStatus.ERR_CBOR_UNEXPECTED_TYPE, "enterpriseAttestation must be a CBOR unsigned integer")
         }
-        map[11L]?.let { rawFormats ->
+        // Normalize empty attestationFormatsPreference (0x0B) to null at the entry boundary per CTAP 2.3 §6.1.2 Step 19
+        val attestationFormats = map[11L]?.let { rawFormats ->
             if (rawFormats !is List<*> || rawFormats.any { it !is String }) {
                 throw CtapCodecException(CtapStatus.ERR_CBOR_UNEXPECTED_TYPE, "attestationFormatsPreference must be a text string array")
             }
+            rawFormats.filterIsInstance<String>().takeIf { it.isNotEmpty() }
         }
 
         // Enforce CTAP 2.3 §6.1.2 preconditions in normative order (Step 2 -> Step 3 -> Step 5 -> Step 9) after CBOR type checks
@@ -161,7 +163,8 @@ object CtapCodec {
             pubKeyCredParams = pubKeyCredParams,
             excludeList = excludeList,
             options = options,
-            prf = prf
+            prf = prf,
+            attestationFormats = attestationFormats
         )
     }
 

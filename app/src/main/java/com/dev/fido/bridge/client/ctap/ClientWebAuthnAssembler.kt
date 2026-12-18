@@ -1,5 +1,8 @@
 package com.dev.fido.bridge.client.ctap
 
+import androidx.credentials.exceptions.domerrors.DomError
+import androidx.credentials.exceptions.domerrors.NotSupportedError
+import androidx.credentials.exceptions.domerrors.SyntaxError
 import com.dev.fido.bridge.core.ctap.codec.CtapCodec
 import com.dev.fido.bridge.core.ctap.model.CredentialDescriptor
 import com.dev.fido.bridge.core.ctap.model.Ctap2Request
@@ -18,6 +21,8 @@ import java.security.spec.ECParameterSpec
 import java.security.spec.ECPoint
 import java.security.spec.ECPublicKeySpec
 import java.security.spec.RSAPublicKeySpec
+
+internal class WebAuthnDomException(val domError: DomError, message: String) : IllegalArgumentException(message)
 
 /**
  * Holds the prepared CTAP2 request alongside the synthesized clientDataJSON (when not overridden by a browser's raw clientDataHash).
@@ -68,7 +73,7 @@ object ClientWebAuthnAssembler {
 
         val allowList = json.optJSONArray("allowCredentials")?.toDescriptorList()
         val prfInput = json.optJSONObject("extensions")?.optJSONObject("prf")?.let { prfObj ->
-            parseAndHashPrfInput(prfObj, allowList)
+            parseAndHashPrfInput(prfObj, allowList.orEmpty())
         }
 
         val ctapReq = Ctap2Request.GetAssertion(
@@ -163,27 +168,34 @@ object ClientWebAuthnAssembler {
 
     /**
      * Parse WebAuthn PRF extension JSON and domain-hash raw evaluation points into 32-byte salts
-     * per WebAuthn Level 3 §10.1.4.
+     * per WebAuthn Level 3 §10.1.4. Pass null [allowList] during registration and non-null during authentication.
      */
     private fun parseAndHashPrfInput(
         prfObj: JSONObject,
         allowList: List<CredentialDescriptor>?
     ): PrfExtensionInput {
         val eval = prfObj.optJSONObject("eval")?.let(::hashPrfValuesJson)
+        if (prfObj.isNull("evalByCredential")) return PrfExtensionInput(eval = eval)
 
-        val evalByCredObj = prfObj.optJSONObject("evalByCredential")
-        val evalByCredential = if (evalByCredObj != null && !allowList.isNullOrEmpty()) {
-            val allowedIdsB64 = allowList.map { CryptoUtils.encodeBase64UrlNoPadding(it.id) }.toSet()
-            buildMap<String, PrfValues> {
-                for (key in evalByCredObj.keys()) {
-                    if (key in allowedIdsB64) {
-                        evalByCredObj.optJSONObject(key)?.let(::hashPrfValuesJson)?.let { put(key, it) }
-                    }
-                }
-            }.takeIf { it.isNotEmpty() }
-        } else {
-            null
+        val evalByCredObj = prfObj.getJSONObject("evalByCredential")
+        // Reject registration evalByCredential or non-empty evalByCredential without allowCredentials per WebAuthn L3 §10.1.4
+        if (allowList == null || (evalByCredObj.length() > 0 && allowList.isEmpty())) {
+            throw WebAuthnDomException(NotSupportedError(), "prf.evalByCredential is not supported without allowCredentials")
         }
+        if (evalByCredObj.length() == 0) return PrfExtensionInput(eval = eval)
+
+        val allowedIdsB64 = allowList.mapNotNullTo(HashSet(allowList.size)) { desc ->
+            desc.id.takeIf { it.isNotEmpty() }?.let(CryptoUtils::encodeBase64UrlNoPadding)
+        }
+        val evalByCredential = buildMap<String, PrfValues> {
+            for (key in evalByCredObj.keys()) {
+                // Match against canonical unpadded Base64URL IDs to reject empty, padded ('='), malformed, or unallowed keys per WebAuthn L3 §3 & §10.1.4
+                if (key !in allowedIdsB64) {
+                    throw WebAuthnDomException(SyntaxError(), "Invalid or unallowed prf.evalByCredential key")
+                }
+                hashPrfValuesJson(evalByCredObj.getJSONObject(key))?.let { put(key, it) }
+            }
+        }.takeIf { it.isNotEmpty() }
 
         return PrfExtensionInput(eval = eval, evalByCredential = evalByCredential)
     }
