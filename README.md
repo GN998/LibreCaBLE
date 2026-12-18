@@ -73,6 +73,7 @@ A lightweight, standalone FIDO2 hybrid transport (CTAP 2.3 §11.5 / PXP v1.0, hi
 
 ## Security, Privacy & Build Provenance
 
+* **Privacy Policy**: Local-only processing with no telemetry; see [PRIVACY.md](PRIVACY.md).
 * **Trusted Releases**: Official APKs (`v1.5.2+`) are built via GitHub Actions and locked as GitHub Immutable Releases.
 * **Disclaimer**: Experimental Proof of Concept without formal security audits. Not affiliated with, endorsed by, or sponsored by the FIDO Alliance, Google, or the microG Project.
 
