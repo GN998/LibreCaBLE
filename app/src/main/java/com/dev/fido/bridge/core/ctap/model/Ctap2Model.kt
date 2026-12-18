@@ -56,6 +56,7 @@ sealed class Ctap2Request {
         val excludeList: List<CredentialDescriptor>? = null,
         val options: Map<String, Boolean>? = null,
         val prf: PrfExtensionInput? = null,
+        val attestationFormats: List<String>? = null,
         // Preserve WebAuthn tri-state requirements until peer GetInfo capability negotiation per CTAP 2.3 §6.1.1
         val residentKey: String = "discouraged",
         val userVerification: String = "preferred"

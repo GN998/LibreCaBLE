@@ -63,10 +63,14 @@ object CtapMapper {
                 put("requireResidentKey", rkRequired)
                 put("userVerification", uvRequired.toWebAuthnUv())
             })
-            // Request direct attestation from the underlying credential provider so hardware or vendor
-            // attestation statements (fmt, attStmt) and AAGUID are preserved over CTAP2; the client
-            // platform remains responsible for applying the RP's attestation conveyance preference.
-            put("attestation", "direct")
+            // Map single-element ["none"] to "none" per CTAP 2.3 §6.1.2 Step 19 and forward explicit
+            // format preferences so the underlying credential provider or security key controls attestation.
+            if (req.attestationFormats == listOf("none")) {
+                put("attestation", "none")
+            } else {
+                put("attestation", "direct")
+                req.attestationFormats?.let { put("attestationFormats", JSONArray(it)) }
+            }
             // Ignore bare {"prf": {}} probes without evaluation inputs sent by Windows 11 hybrid
             // transport when the RP did not request PRF, preventing hardware keys (e.g. YubiKey)
             // from signing unrequested {"hmac-secret": true} into authData and triggering NotAllowedError.
