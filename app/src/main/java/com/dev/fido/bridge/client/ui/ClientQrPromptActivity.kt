@@ -62,6 +62,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * Translucent bottom-sheet Activity invoked by Android CredentialManager when the user selects
@@ -144,10 +145,7 @@ class ClientQrPromptActivity : AppCompatActivity() {
         )
 
         val qrSize = dp(SHEET_STAGE_SIZE_DP)
-        val qrPadding = dp(12)
         qrImageView = ImageView(this).apply {
-            scaleType = ImageView.ScaleType.FIT_CENTER
-            setPadding(qrPadding, qrPadding, qrPadding, qrPadding)
             background = GradientDrawable().apply {
                 setColor(Color.WHITE)
                 cornerRadius = dp(16).toFloat()
@@ -248,18 +246,13 @@ class ClientQrPromptActivity : AppCompatActivity() {
                 return@launch
             }
 
-            // Render the QR matrix off the main thread so window transition and BLE startup are never blocked
-            val qrSizePx = dp(SHEET_STAGE_SIZE_DP)
-            Thread {
-                val qrBitmap = QrBitmapRenderer.render(qrSession.fidoUri, qrSizePx)
-                runOnUiThread {
-                    if (!isFinishing && !isDestroyed && sheet.checkView.visibility != View.VISIBLE) {
-                        sheet.hideIndicators()
-                        qrImageView.setImageBitmap(qrBitmap)
-                        qrImageView.visibility = View.VISIBLE
-                    }
-                }
-            }.start()
+            // Render the QR matrix off the main thread under structured concurrency after BLE scan starts
+            val qrBitmap = withContext(Dispatchers.Default) {
+                QrBitmapRenderer.render(qrSession.fidoUri, dp(SHEET_STAGE_SIZE_DP))
+            }
+            sheet.hideIndicators()
+            qrImageView.setImageBitmap(qrBitmap)
+            qrImageView.visibility = View.VISIBLE
         }
     }
 
