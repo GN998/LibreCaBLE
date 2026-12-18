@@ -1,20 +1,12 @@
 package com.dev.fido.bridge.authenticator.ui
 
-import android.Manifest
-import android.bluetooth.BluetoothAdapter
-import android.bluetooth.BluetoothManager
-import android.content.Context
-import android.content.Intent
-import android.content.pm.PackageManager
 import android.graphics.Typeface
 import android.os.Bundle
 import android.text.InputFilter
 import android.text.InputType
-import android.util.Log
 import android.view.Gravity
 import android.view.Menu
 import android.view.MenuItem
-import android.view.View
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.LinearLayout
@@ -23,45 +15,24 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
-import androidx.core.app.ActivityCompat
-import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
-import com.dev.fido.bridge.authenticator.qr.HybridQrParser
-import com.dev.fido.bridge.authenticator.session.BridgeSessionController
-import com.dev.fido.bridge.authenticator.transport.TransportManager
-import com.dev.fido.bridge.authenticator.transport.ble.HybridBleAdvertiser
+import androidx.credentials.CredentialManager
 import com.dev.fido.bridge.core.security.TunnelConfigManager
 import com.dev.fido.bridge.core.ui.BridgeUiTheme
-import com.dev.fido.bridge.core.ui.BridgeUiTheme.createBottomSheetBackground
 import com.dev.fido.bridge.core.ui.BridgeUiTheme.createCardBackground
-import com.dev.fido.bridge.core.ui.BridgeUiTheme.createSheetStatusTextView
-import com.dev.fido.bridge.core.ui.BridgeUiTheme.createSheetTitleTextView
 import com.dev.fido.bridge.core.ui.BridgeUiTheme.dp
 
+/**
+ * Launcher and CredentialProvider settings Activity (referenced by res/xml/provider.xml).
+ */
 class FidoUriHandlerActivity : AppCompatActivity() {
-
-    private lateinit var rootFrame: FrameLayout
-    private lateinit var scrollContainer: ScrollView
-    private lateinit var tv: TextView
-    private lateinit var scanSheetCard: LinearLayout
-    private lateinit var scanTitleView: TextView
-    private lateinit var scanStatusView: TextView
-    private lateinit var sessionController: BridgeSessionController
-    private val PERMISSION_REQUEST_CODE = 1001
-
-    // Track active FIDO URI to prevent scanner apps from dispatching duplicate intents that cancel ongoing CredentialManager prompts
-    private var activeFidoUri: String? = null
-    private var isQrScanMode: Boolean = false
-
-    private val bluetoothAdapter: BluetoothAdapter?
-        get() = (getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager)?.adapter
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        tv = TextView(this).apply {
-            text = "Ready"
+        val tv = TextView(this).apply {
+            text = "Ready to scan FIDO QR code.\n\n➜ Enable Client Provider\n  Tap ⋮ in the top-right menu."
             textSize = 14f
             typeface = Typeface.MONOSPACE
             setTextColor(BridgeUiTheme.COLOR_TEXT_TERMINAL)
@@ -73,7 +44,7 @@ class FidoUriHandlerActivity : AppCompatActivity() {
             background = createCardBackground(FloatArray(8) { r })
         }
 
-        scrollContainer = ScrollView(this).apply {
+        val scrollContainer = ScrollView(this).apply {
             clipToPadding = false
             setBackgroundColor(BridgeUiTheme.COLOR_TERMINAL_BG)
             addView(tv, FrameLayout.LayoutParams(
@@ -82,141 +53,21 @@ class FidoUriHandlerActivity : AppCompatActivity() {
             ))
         }
 
-        scanTitleView = createSheetTitleTextView()
-        scanStatusView = createSheetStatusTextView("Connecting...")
-
-        scanSheetCard = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER_HORIZONTAL
-            val pad = dp(24)
-            setPadding(pad, pad, pad, pad)
-            background = createBottomSheetBackground()
-            // Consume clicks inside the bottom sheet card so tapping it does not trigger scrim dismissal
-            setOnClickListener { }
-
-            addView(scanTitleView, LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = dp(12) })
-
-            addView(scanStatusView, LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ))
-        }
-
-        rootFrame = FrameLayout(this).apply {
-            addView(scrollContainer, FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT,
-                FrameLayout.LayoutParams.MATCH_PARENT
-            ))
-            addView(scanSheetCard, FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT,
-                FrameLayout.LayoutParams.WRAP_CONTENT,
-                Gravity.BOTTOM
-            ))
-        }
-
-        ViewCompat.setOnApplyWindowInsetsListener(rootFrame) { _, windowInsets ->
+        ViewCompat.setOnApplyWindowInsetsListener(scrollContainer) { view, windowInsets ->
             val insets = windowInsets.getInsets(
                 WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
             )
             val pad = dp(16)
-            val sheetPad = dp(24)
-            scrollContainer.setPadding(
+            view.setPadding(
                 insets.left + pad,
                 insets.top + pad,
                 insets.right + pad,
                 insets.bottom + pad
             )
-            scanSheetCard.setPadding(
-                sheetPad + insets.left,
-                sheetPad,
-                sheetPad + insets.right,
-                sheetPad + insets.bottom
-            )
             windowInsets
         }
 
-        setContentView(rootFrame)
-        // Evict the transient QR scan task from Recents when the user presses Back or performs a back gesture
-        onBackPressedDispatcher.addCallback(this, object : androidx.activity.OnBackPressedCallback(true) {
-            override fun handleOnBackPressed() {
-                if (isQrScanMode) {
-                    finishAndRemoveTask()
-                } else {
-                    isEnabled = false
-                    onBackPressedDispatcher.onBackPressed()
-                }
-            }
-        })
-
-        // Instantiate session components unconditionally in onCreate as constructors perform
-        // no privileged Bluetooth IPC, eliminating half-initialized singleTop lifecycle states.
-        val hybridBleAdvertiser = HybridBleAdvertiser(
-            advertiserProvider = { bluetoothAdapter?.bluetoothLeAdvertiser },
-            adapterProvider = { bluetoothAdapter }
-        )
-        val transportManager = TransportManager(
-            bleAdvertiser = hybridBleAdvertiser,
-            adapterProvider = { bluetoothAdapter }
-        )
-        sessionController = BridgeSessionController(this, transportManager).apply {
-            onStatusUpdate = { status ->
-                updateStatus(status)
-            }
-            onSessionTerminated = {
-                activeFidoUri = null
-                // Evict the QR scan task from Recents upon completion, cancellation, or error to return cleanly to the scanner
-                if (isQrScanMode) {
-                    finishAndRemoveTask()
-                }
-            }
-        }
-
-        applyUiMode(intent?.dataString != null)
-        handleIntent(intent)
-    }
-
-    /**
-     * Switch between full-screen terminal mode (launcher) and compact bottom-sheet mode (QR scan).
-     */
-    private fun applyUiMode(scanMode: Boolean) {
-        isQrScanMode = scanMode
-
-        if (scanMode) {
-            setTranslucent(true)
-            supportActionBar?.hide()
-
-            scrollContainer.visibility = View.GONE
-            scanSheetCard.visibility = View.VISIBLE
-
-            rootFrame.setBackgroundColor(BridgeUiTheme.COLOR_SCRIM)
-            // Remove the transient QR task from Recents on scrim dismissal to prevent system re-creation with stale FIDO URIs
-            rootFrame.setOnClickListener { finishAndRemoveTask() }
-        } else {
-            setTranslucent(false)
-            supportActionBar?.show()
-
-            scanSheetCard.visibility = View.GONE
-            scrollContainer.visibility = View.VISIBLE
-
-            rootFrame.setBackgroundColor(BridgeUiTheme.COLOR_TERMINAL_BG)
-            rootFrame.setOnClickListener(null)
-            rootFrame.isClickable = false
-        }
-        ViewCompat.requestApplyInsets(rootFrame)
-    }
-
-    /**
-     * Overwrite centered status text on state changes in QR scan mode, or append multi-line logs in launcher mode.
-     */
-    private fun updateStatus(status: String, resetTerminal: Boolean = false) {
-        if (isQrScanMode) {
-            scanStatusView.text = status.lineSequence().map { it.trim() }.lastOrNull { it.isNotEmpty() } ?: status.trim()
-        } else {
-            if (resetTerminal) tv.text = status else tv.append("\n➜ $status")
-        }
+        setContentView(scrollContainer)
     }
 
     override fun onCreateOptionsMenu(menu: Menu): Boolean {
@@ -234,7 +85,7 @@ class FidoUriHandlerActivity : AppCompatActivity() {
             return true
         } else if (item.itemId == 2) {
             try {
-                val pendingIntent = androidx.credentials.CredentialManager.create(this).createSettingsPendingIntent()
+                val pendingIntent = CredentialManager.create(this).createSettingsPendingIntent()
                 // Launch system credential provider settings directly without deprecated result tracking
                 startIntentSender(pendingIntent.intentSender, null, 0, 0, 0)
             } catch (e: Exception) {
@@ -294,110 +145,5 @@ class FidoUriHandlerActivity : AppCompatActivity() {
             }
         }
         dialog.show()
-    }
-
-    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
-        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
-        if (requestCode == PERMISSION_REQUEST_CODE) {
-            if (grantResults.isNotEmpty() && grantResults.all { it == PackageManager.PERMISSION_GRANTED }) {
-                handleIntent(intent)
-            } else {
-                updateStatus("Bluetooth permission required.", resetTerminal = true)
-            }
-        }
-    }
-
-    override fun onNewIntent(intent: Intent?) {
-        super.onNewIntent(intent)
-        setIntent(intent)
-        val hasUri = intent?.dataString != null
-        // Clean up any lingering QR scan session if the user relaunches the app from the home screen launcher icon
-        if (!hasUri && activeFidoUri != null) {
-            activeFidoUri = null
-            sessionController.stopSession()
-        }
-        applyUiMode(hasUri)
-        handleIntent(intent)
-    }
-
-    private fun handleIntent(intent: Intent?) {
-        // Enforce runtime BLE permissions at the single intent-dispatch boundary so both cold starts
-        // and singleTop onNewIntent scans request or fail fast instead of stalling on Connecting.
-        val missing = arrayOf(Manifest.permission.BLUETOOTH_ADVERTISE, Manifest.permission.BLUETOOTH_CONNECT)
-            .filter { ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED }
-        if (missing.isNotEmpty()) {
-            ActivityCompat.requestPermissions(this, missing.toTypedArray(), PERMISSION_REQUEST_CODE)
-            return
-        }
-
-        val adapter = bluetoothAdapter
-        if (adapter == null || !adapter.isEnabled) {
-            updateStatus("Enable Bluetooth and try again.", resetTerminal = true)
-            return
-        }
-
-        val uriString = intent?.dataString
-        if (uriString != null) {
-            if (uriString == activeFidoUri) {
-                Log.d("FidoUriHandler", "Ignoring duplicate FIDO URI intent")
-                return
-            }
-            activeFidoUri = uriString
-
-            val qrData = HybridQrParser.parse(uriString)
-            if (qrData == null) {
-                activeFidoUri = null
-                updateStatus("Invalid FIDO QR code.", resetTerminal = true)
-                return
-            }
-
-            if (isQrScanMode) {
-                scanTitleView.text = if (qrData.operationHint == "mc") "Create Passkey" else "Sign In"
-            } else {
-                val flowLabel = if (qrData.operationHint == "mc") "Create Passkey" else "Sign In"
-                tv.text = "Flow: $flowLabel"
-                qrData.timestampSeconds?.let { ts ->
-                    if ((System.currentTimeMillis() / 1000L) - ts > 120L) {
-                        tv.append("\n➜ QR code may be expired")
-                    }
-                }
-            }
-
-            try {
-                sessionController.onQrCodeScanned(
-                    peerPublicKey = qrData.publicKey,
-                    psk = qrData.secret,
-                    domainId = qrData.tunnelServerId,
-                    supportedTransports = qrData.supportedTransports
-                )
-                updateStatus("Connecting...")
-            } catch (e: Exception) {
-                activeFidoUri = null
-                Log.e("FidoUriHandler", "Error starting session", e)
-                updateStatus("Error: ${e.message}")
-            }
-        } else if (activeFidoUri == null) {
-            // Format idle guidance with explicit line breaks so monospace text never wraps mid-phrase
-            updateStatus(
-                "Ready to scan FIDO QR code.\n\n➜ Enable Client Provider\n  Tap ⋮ in the top-right menu.",
-                resetTerminal = true
-            )
-        }
-    }
-
-    override fun onStop() {
-        super.onStop()
-        // Abort the in-flight session immediately when the user dismisses the finishing activity
-        // without re-stopping sessions that already completed via onSessionTerminated.
-        if (isFinishing && activeFidoUri != null) {
-            activeFidoUri = null
-            sessionController.stopSession()
-        }
-    }
-
-    override fun onDestroy() {
-        super.onDestroy()
-        activeFidoUri = null
-        sessionController.stopSession()
     }
 }

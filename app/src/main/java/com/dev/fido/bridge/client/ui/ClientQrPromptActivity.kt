@@ -8,7 +8,6 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
-import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
 import android.util.Log
@@ -17,14 +16,10 @@ import android.view.View
 import android.view.WindowManager
 import android.widget.FrameLayout
 import android.widget.ImageView
-import android.widget.LinearLayout
-import android.widget.TextView
 import androidx.activity.OnBackPressedCallback
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
-import androidx.core.view.ViewCompat
-import androidx.core.view.WindowInsetsCompat
 import androidx.credentials.CreatePublicKeyCredentialRequest
 import androidx.credentials.CreatePublicKeyCredentialResponse
 import androidx.credentials.GetCredentialResponse
@@ -58,9 +53,8 @@ import com.dev.fido.bridge.core.ctap.model.Ctap2Response
 import com.dev.fido.bridge.core.ctap.model.CtapStatus
 import com.dev.fido.bridge.core.session.BridgeForegroundService
 import com.dev.fido.bridge.core.ui.BridgeUiTheme
-import com.dev.fido.bridge.core.ui.BridgeUiTheme.createBottomSheetBackground
-import com.dev.fido.bridge.core.ui.BridgeUiTheme.createSheetStatusTextView
-import com.dev.fido.bridge.core.ui.BridgeUiTheme.createSheetTitleTextView
+import com.dev.fido.bridge.core.ui.BridgeUiTheme.SHEET_STAGE_SIZE_DP
+import com.dev.fido.bridge.core.ui.BridgeUiTheme.createBottomSheetLayout
 import com.dev.fido.bridge.core.ui.BridgeUiTheme.dp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -76,11 +70,8 @@ import kotlinx.coroutines.launch
  */
 class ClientQrPromptActivity : AppCompatActivity() {
 
-    private lateinit var rootScrim: FrameLayout
-    private lateinit var titleView: TextView
+    private lateinit var sheet: BridgeUiTheme.BottomSheetViews
     private lateinit var qrImageView: ImageView
-    private lateinit var connectedCheckView: TextView
-    private lateinit var statusView: TextView
     private lateinit var transportManager: ClientTransportManager
     private lateinit var serviceIntent: Intent
     private lateinit var authorizeCeremony: suspend () -> PreparedClientCeremony
@@ -98,8 +89,6 @@ class ClientQrPromptActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         // Block screenshots, screen recording, and non-secure display capture to protect the ephemeral FIDO:/ QR secret
         window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
-        setTranslucent(true)
-        supportActionBar?.hide()
 
         serviceIntent = Intent(this, BridgeForegroundService::class.java)
         transportManager = ClientTransportManager(
@@ -109,12 +98,12 @@ class ClientQrPromptActivity : AppCompatActivity() {
             )
         ).apply {
             onStatusUpdate = { status ->
-                runOnUiThread { statusView.text = status }
+                runOnUiThread { sheet.statusView.text = status }
             }
             onPeerConnected = {
                 runOnUiThread {
                     qrImageView.visibility = View.INVISIBLE
-                    connectedCheckView.visibility = View.VISIBLE
+                    sheet.showSuccess()
                 }
             }
         }
@@ -148,11 +137,13 @@ class ClientQrPromptActivity : AppCompatActivity() {
     }
 
     private fun buildBottomSheetUi() {
-        titleView = createSheetTitleTextView().apply {
-            text = if (isCreateMode) "Create Passkey" else "Sign In"
-        }
+        sheet = createBottomSheetLayout(
+            title = if (isCreateMode) "Create Passkey" else "Sign In",
+            initialStatus = "Preparing...",
+            onDismiss = ::cancelCeremony
+        )
 
-        val qrSize = dp(230)
+        val qrSize = dp(SHEET_STAGE_SIZE_DP)
         val qrPadding = dp(12)
         qrImageView = ImageView(this).apply {
             scaleType = ImageView.ScaleType.FIT_CENTER
@@ -163,78 +154,9 @@ class ClientQrPromptActivity : AppCompatActivity() {
             }
             visibility = View.INVISIBLE
         }
+        sheet.stageContainer.addView(qrImageView, 0, FrameLayout.LayoutParams(qrSize, qrSize, Gravity.CENTER))
 
-        connectedCheckView = TextView(this).apply {
-            text = "✓"
-            textSize = 48f
-            typeface = Typeface.DEFAULT_BOLD
-            setTextColor(Color.WHITE)
-            gravity = Gravity.CENTER
-            background = GradientDrawable().apply {
-                shape = GradientDrawable.OVAL
-                setColor(BridgeUiTheme.COLOR_BADGE_SUCCESS)
-            }
-            visibility = View.GONE
-        }
-
-        // Overlay the connected checkmark badge on the QR frame so the bottom sheet height stays fixed upon connection
-        val qrContainer = FrameLayout(this).apply {
-            addView(qrImageView, FrameLayout.LayoutParams(qrSize, qrSize, Gravity.CENTER))
-            val badgeSize = dp(96)
-            addView(connectedCheckView, FrameLayout.LayoutParams(badgeSize, badgeSize, Gravity.CENTER))
-        }
-
-        statusView = createSheetStatusTextView("Preparing...").apply {
-            setPadding(0, dp(16), 0, 0)
-        }
-
-        val cardContainer = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER_HORIZONTAL
-            val pad = dp(24)
-            setPadding(pad, pad, pad, pad)
-            background = createBottomSheetBackground()
-            // Consume clicks on the card so tapping inside does not trigger scrim cancellation
-            setOnClickListener { }
-
-            addView(titleView, LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = dp(20) })
-
-            addView(qrContainer, LinearLayout.LayoutParams(qrSize, qrSize))
-
-            addView(statusView, LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ))
-        }
-
-        rootScrim = FrameLayout(this).apply {
-            setBackgroundColor(BridgeUiTheme.COLOR_SCRIM)
-            setOnClickListener { cancelCeremony() }
-            addView(cardContainer, FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT,
-                FrameLayout.LayoutParams.WRAP_CONTENT,
-                Gravity.BOTTOM
-            ))
-        }
-
-        ViewCompat.setOnApplyWindowInsetsListener(rootScrim) { _, windowInsets ->
-            val insets = windowInsets.getInsets(
-                WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
-            )
-            val sheetPad = dp(24)
-            cardContainer.setPadding(
-                sheetPad + insets.left,
-                sheetPad,
-                sheetPad + insets.right,
-                sheetPad + insets.bottom
-            )
-            windowInsets
-        }
-
-        setContentView(rootScrim)
+        setContentView(sheet.root)
     }
 
     private fun checkPermissionsAndStartCeremony() {
@@ -327,11 +249,12 @@ class ClientQrPromptActivity : AppCompatActivity() {
             }
 
             // Render the QR matrix off the main thread so window transition and BLE startup are never blocked
-            val qrSizePx = dp(230)
+            val qrSizePx = dp(SHEET_STAGE_SIZE_DP)
             Thread {
                 val qrBitmap = QrBitmapRenderer.render(qrSession.fidoUri, qrSizePx)
                 runOnUiThread {
-                    if (!isFinishing && !isDestroyed && connectedCheckView.visibility != View.VISIBLE) {
+                    if (!isFinishing && !isDestroyed && sheet.checkView.visibility != View.VISIBLE) {
+                        sheet.hideIndicators()
                         qrImageView.setImageBitmap(qrBitmap)
                         qrImageView.visibility = View.VISIBLE
                     }
@@ -462,7 +385,7 @@ class ClientQrPromptActivity : AppCompatActivity() {
         CreateCredentialCancellationException("User dismissed QR code prompt"),
         GetCredentialCancellationException("User dismissed QR code prompt")
     )
-    
+
     // Emit standard *UnknownException instead of 3rd-party *CustomException so passkey callers do not drop non-DOM client failures
     private fun failCeremony(message: String, isSecurityError: Boolean = false) = finishWithError(
         if (isSecurityError) CreatePublicKeyCredentialDomException(SecurityError(), message)

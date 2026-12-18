@@ -1,0 +1,174 @@
+package com.dev.fido.bridge.authenticator.ui
+
+import android.Manifest
+import android.bluetooth.BluetoothAdapter
+import android.bluetooth.BluetoothManager
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Bundle
+import android.util.Log
+import androidx.activity.OnBackPressedCallback
+import androidx.appcompat.app.AppCompatActivity
+import androidx.core.app.ActivityCompat
+import androidx.core.content.ContextCompat
+import com.dev.fido.bridge.authenticator.qr.HybridQrParser
+import com.dev.fido.bridge.authenticator.session.BridgeSessionController
+import com.dev.fido.bridge.authenticator.transport.TransportManager
+import com.dev.fido.bridge.authenticator.transport.ble.HybridBleAdvertiser
+import com.dev.fido.bridge.core.ui.BridgeUiTheme
+import com.dev.fido.bridge.core.ui.BridgeUiTheme.createBottomSheetLayout
+
+/**
+ * Transient translucent bottom-sheet Activity dedicated to FIDO:/ QR code proximity sessions.
+ */
+class FidoQrScanActivity : AppCompatActivity() {
+
+    private lateinit var sheet: BridgeUiTheme.BottomSheetViews
+    private lateinit var sessionController: BridgeSessionController
+    private var activeFidoUri: String? = null
+
+    private val bluetoothAdapter: BluetoothAdapter?
+        get() = (getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager)?.adapter
+
+    companion object {
+        private const val PERMISSION_REQUEST_CODE = 1001
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+
+        sheet = createBottomSheetLayout(
+            title = "Sign In",
+            initialStatus = "Connecting...",
+            onDismiss = ::finishAndRemoveTask
+        )
+        setContentView(sheet.root)
+
+        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                finishAndRemoveTask()
+            }
+        })
+
+        val hybridBleAdvertiser = HybridBleAdvertiser(
+            advertiserProvider = { bluetoothAdapter?.bluetoothLeAdvertiser },
+            adapterProvider = { bluetoothAdapter }
+        )
+        val transportManager = TransportManager(
+            bleAdvertiser = hybridBleAdvertiser,
+            adapterProvider = { bluetoothAdapter }
+        )
+        sessionController = BridgeSessionController(this, transportManager).apply {
+            onStatusUpdate = { status ->
+                sheet.statusView.text = status
+                if (status == "Completed") {
+                    sheet.showSuccess()
+                } else if (status.startsWith("Cancelled")) {
+                    sheet.hideIndicators()
+                }
+            }
+            onSessionTerminated = {
+                activeFidoUri = null
+                finishAndRemoveTask()
+            }
+        }
+
+        handleIntent(intent)
+    }
+
+    override fun onNewIntent(intent: Intent?) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleIntent(intent)
+    }
+
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == PERMISSION_REQUEST_CODE) {
+            if (grantResults.isNotEmpty() && grantResults.all { it == PackageManager.PERMISSION_GRANTED }) {
+                handleIntent(intent)
+            } else {
+                failBeforeSession("Bluetooth permission required.")
+            }
+        }
+    }
+
+    private fun handleIntent(intent: Intent?) {
+        val uriString = intent?.dataString ?: run {
+            finishAndRemoveTask()
+            return
+        }
+        // Ignore duplicate intents from QR scanner apps so ongoing CredentialManager prompts are not cancelled
+        if (uriString == activeFidoUri) {
+            Log.d("FidoQrScan", "Ignoring duplicate FIDO URI intent")
+            return
+        }
+
+        val qrData = HybridQrParser.parse(uriString)
+        if (qrData == null) {
+            failBeforeSession("Invalid FIDO QR code.")
+            return
+        }
+        // Reflect QR CBOR Key 5 flow hint immediately per CTAP 2.3 §11.5.1
+        sheet.titleView.text = if (qrData.operationHint == "mc") "Create Passkey" else "Sign In"
+
+        val missing = arrayOf(
+            Manifest.permission.BLUETOOTH_ADVERTISE,
+            Manifest.permission.BLUETOOTH_CONNECT
+        ).filter { ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED }
+        if (missing.isNotEmpty()) {
+            sheet.showProgress()
+            ActivityCompat.requestPermissions(this, missing.toTypedArray(), PERMISSION_REQUEST_CODE)
+            return
+        }
+
+        if (bluetoothAdapter?.isEnabled != true) {
+            failBeforeSession("Enable Bluetooth and try again.")
+            return
+        }
+
+        activeFidoUri = uriString
+        sheet.showProgress()
+        sheet.statusView.text = "Connecting..."
+        try {
+            sessionController.onQrCodeScanned(
+                peerPublicKey = qrData.publicKey,
+                psk = qrData.secret,
+                domainId = qrData.tunnelServerId,
+                supportedTransports = qrData.supportedTransports
+            )
+        } catch (e: Exception) {
+            Log.e("FidoQrScan", "Error starting session", e)
+            failBeforeSession("Error: ${e.message}")
+        }
+    }
+
+    private fun failBeforeSession(message: String) {
+        if (activeFidoUri != null) {
+            activeFidoUri = null
+            sessionController.stopSession()
+        }
+        sheet.hideIndicators()
+        sheet.statusView.text = message
+    }
+
+    override fun onStop() {
+        super.onStop()
+        // Abort in-flight sessions immediately on user dismissal without re-stopping completed ceremonies
+        if (isFinishing && activeFidoUri != null) {
+            activeFidoUri = null
+            sessionController.stopSession()
+        }
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        activeFidoUri = null
+        sessionController.stopSession()
+    }
+}
