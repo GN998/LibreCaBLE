@@ -20,18 +20,24 @@
         android:supportsRtl="true"
         android:theme="@style/Theme.LibreCaBLE">
 
-        <!-- Set launchMode to singleTop so subsequent QR scans route to onNewIntent instead of spawning duplicate instances -->
-        <!-- Handle configuration changes in-place so CredentialManager bottom sheets or screen rotations do not trigger onDestroy() and tear down active WebSocket tunnels -->
         <activity
             android:name=".authenticator.ui.FidoUriHandlerActivity"
-            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|uiMode|keyboard|keyboardHidden"
-            android:exported="true"
-            android:launchMode="singleTop">
+            android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
-            
+        </activity>
+
+        <!-- Isolate transient FIDO:/ QR scan sessions in an independent task so scrim dismissal never evicts the launcher task -->
+        <activity
+            android:name=".authenticator.ui.FidoQrScanActivity"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|uiMode|keyboard|keyboardHidden"
+            android:excludeFromRecents="true"
+            android:exported="true"
+            android:launchMode="singleTop"
+            android:taskAffinity=""
+            android:theme="@style/Theme.LibreCaBLE.BottomSheet">
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
@@ -46,7 +52,7 @@
             android:name=".client.ui.ClientQrPromptActivity"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|uiMode|keyboard|keyboardHidden"
             android:exported="false"
-            android:theme="@style/Theme.LibreCaBLE" />
+            android:theme="@style/Theme.LibreCaBLE.BottomSheet" />
 
         <!-- Android 14+ Credential Provider service for client-mode hybrid QR presentation -->
         <service

@@ -191,11 +191,12 @@ class TransportManager(
                                                 req is com.dev.fido.bridge.core.ctap.model.Ctap2Request.GetAssertion && !req.userPresence
                                             }.getOrDefault(false)
 
-                                        onStatusUpdate?.invoke(
-                                            if (statusByte == CtapStatus.SUCCESS) "Completed"
-                                            else "Cancelled (0x${"%02X".format(statusByte)})"
-                                        )
                                         if (!isSilentPreFlight) {
+                                            // Skip terminal status emission on silent pre-flight probes (up=false) per CTAP 2.3 §6.2.2
+                                            onStatusUpdate?.invoke(
+                                                if (statusByte == CtapStatus.SUCCESS) "Completed"
+                                                else "Cancelled (0x${"%02X".format(statusByte)})"
+                                            )
                                             // Defer teardown on SUCCESS until peer typeShutdown (0x00) or EOF confirms delivery of large PQC responses
                                             // per PXP v1.0 §6.2 (3s fallback watchdog); keep 360ms fallback for 1-byte errors when browsers hold UI open.
                                             delay(if (statusByte == CtapStatus.SUCCESS) 3_000L else 360L)
