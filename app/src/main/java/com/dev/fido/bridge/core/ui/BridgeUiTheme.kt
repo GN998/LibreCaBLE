@@ -1,7 +1,7 @@
 package com.dev.fido.bridge.core.ui
 
 import android.content.Context
-import android.graphics.Color
+import android.content.res.ColorStateList
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.view.Gravity
@@ -17,14 +17,20 @@ import androidx.core.view.WindowInsetsCompat
  * Shared programmatic UI styling constants and modal bottom-sheet factory for authenticator and client prompts.
  */
 object BridgeUiTheme {
-    // Use compile-time ARGB integer constants to avoid runtime Color.parseColor string parsing overhead
-    const val COLOR_TERMINAL_BG = 0xFF020617.toInt()
-    const val COLOR_CARD_BG = 0xFF0F172A.toInt()
+    // Use compile-time Material 3 Neutral Dark ARGB constants to avoid runtime Color.parseColor overhead
+    const val COLOR_TERMINAL_BG = 0xFF0E1116.toInt()
+    const val COLOR_CARD_BG = 0xFF1A1D24.toInt()
+    const val COLOR_CARD_BORDER = 0xFF2E3440.toInt()
     const val COLOR_SCRIM = 0x88000000.toInt()
-    const val COLOR_TEXT_TITLE = 0xFFF8FAFC.toInt()
-    const val COLOR_TEXT_TERMINAL = 0xFFE2E8F0.toInt()
-    const val COLOR_TEXT_STATUS = 0xFF94A3B8.toInt()
-    const val COLOR_BADGE_SUCCESS = 0xFF10B981.toInt()
+    const val COLOR_ACCENT = 0xFFA8C7FA.toInt()
+    const val COLOR_TEXT_TITLE = 0xFFF1F3F9.toInt()
+    const val COLOR_TEXT_TERMINAL = 0xFFE2E5EC.toInt()
+    const val COLOR_TEXT_STATUS = 0xFF9AA0AC.toInt()
+    // Pair high-tone badge fills with dark glyphs to exceed WCAG 2.1 AA/AAA contrast thresholds
+    const val COLOR_BADGE_SUCCESS = 0xFF34D399.toInt()
+    private const val COLOR_ON_BADGE_SUCCESS = 0xFF052E16.toInt()
+    private const val COLOR_ERROR = 0xFFF28B82.toInt()
+    private const val COLOR_ON_ERROR = 0xFF3B0907.toInt()
     const val SHEET_STAGE_SIZE_DP = 230
 
     class BottomSheetViews(
@@ -35,19 +41,40 @@ object BridgeUiTheme {
         val checkView: TextView,
         val statusView: TextView
     ) {
-        fun showProgress() {
+        fun showProgress(status: String? = null) {
             checkView.visibility = View.GONE
             progressView.visibility = View.VISIBLE
+            // Reset status color on progress transitions so singleTop re-scans clear prior error styling
+            updateStatus(status, COLOR_TEXT_STATUS)
         }
 
-        fun showSuccess() {
-            progressView.visibility = View.GONE
-            checkView.visibility = View.VISIBLE
+        fun showSuccess(status: String? = null) {
+            showBadge("✓", COLOR_ON_BADGE_SUCCESS, COLOR_BADGE_SUCCESS)
+            updateStatus(status, COLOR_TEXT_STATUS)
+        }
+
+        fun showError(status: String) {
+            showBadge("!", COLOR_ON_ERROR, COLOR_ERROR)
+            updateStatus(status, COLOR_ERROR)
         }
 
         fun hideIndicators() {
             progressView.visibility = View.GONE
             checkView.visibility = View.GONE
+            statusView.setTextColor(COLOR_TEXT_STATUS)
+        }
+
+        private fun showBadge(symbol: String, fgColor: Int, bgColor: Int) {
+            progressView.visibility = View.GONE
+            checkView.text = symbol
+            checkView.setTextColor(fgColor)
+            (checkView.background as GradientDrawable).setColor(bgColor)
+            checkView.visibility = View.VISIBLE
+        }
+
+        private fun updateStatus(status: String?, color: Int) {
+            statusView.setTextColor(color)
+            if (status != null) statusView.text = status
         }
     }
 
@@ -55,16 +82,16 @@ object BridgeUiTheme {
     fun Context.dp(value: Int): Int = (value * resources.displayMetrics.density + 0.5f).toInt()
 
     /**
-     * Create a dark slate card background with a translucent Material You system accent border.
+     * Create a Material 3 neutral dark card surface with an outline-variant border.
      */
     fun Context.createCardBackground(radii: FloatArray): GradientDrawable = GradientDrawable().apply {
         setColor(COLOR_CARD_BG)
         cornerRadii = radii
-        setStroke(dp(1).coerceAtLeast(1), getColor(android.R.color.system_accent1_400) and 0x55FFFFFF)
+        setStroke(dp(1).coerceAtLeast(1), COLOR_CARD_BORDER)
     }
 
     /**
-     * Build a fixed-height modal bottom sheet with a 230dp center stage, indeterminate spinner, and "✓" badge.
+     * Build a fixed-height modal bottom sheet with a 230dp center stage, indeterminate spinner, and status badge.
      */
     fun Context.createBottomSheetLayout(
         title: String,
@@ -81,14 +108,14 @@ object BridgeUiTheme {
 
         // Tint the native RenderThread spinner explicitly so OEM themes cannot override colorAccent
         val progressView = ProgressBar(this).apply {
-            indeterminateTintList = getColorStateList(android.R.color.system_accent1_300)
+            indeterminateTintList = ColorStateList.valueOf(COLOR_ACCENT)
         }
 
         val checkView = TextView(this).apply {
             text = "✓"
             textSize = 48f
             typeface = Typeface.DEFAULT_BOLD
-            setTextColor(Color.WHITE)
+            setTextColor(COLOR_ON_BADGE_SUCCESS)
             gravity = Gravity.CENTER
             background = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL

@@ -61,11 +61,10 @@ class FidoQrScanActivity : AppCompatActivity() {
         )
         sessionController = BridgeSessionController(this, transportManager).apply {
             onStatusUpdate = { status ->
-                sheet.statusView.text = status
-                if (status == "Completed") {
-                    sheet.showSuccess()
-                } else if (status.startsWith("Cancelled")) {
-                    sheet.hideIndicators()
+                when {
+                    status == "Completed" -> sheet.showSuccess(status)
+                    status.startsWith("Cancelled") || status.contains("Error") -> sheet.showError(status)
+                    else -> sheet.showProgress(status)
                 }
             }
             onSessionTerminated = {
@@ -122,7 +121,7 @@ class FidoQrScanActivity : AppCompatActivity() {
             Manifest.permission.BLUETOOTH_CONNECT
         ).filter { ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED }
         if (missing.isNotEmpty()) {
-            sheet.showProgress()
+            sheet.showProgress("Connecting...")
             ActivityCompat.requestPermissions(this, missing.toTypedArray(), PERMISSION_REQUEST_CODE)
             return
         }
@@ -133,8 +132,7 @@ class FidoQrScanActivity : AppCompatActivity() {
         }
 
         activeFidoUri = uriString
-        sheet.showProgress()
-        sheet.statusView.text = "Connecting..."
+        sheet.showProgress("Connecting...")
         try {
             sessionController.onQrCodeScanned(
                 peerPublicKey = qrData.publicKey,
@@ -153,8 +151,7 @@ class FidoQrScanActivity : AppCompatActivity() {
             activeFidoUri = null
             sessionController.stopSession()
         }
-        sheet.hideIndicators()
-        sheet.statusView.text = message
+        sheet.showError(message)
     }
 
     override fun onStop() {
