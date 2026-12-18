@@ -39,6 +39,7 @@ class FidoUriHandlerActivity : AppCompatActivity() {
 
     companion object {
         private const val STATE_CAN_SHOW_BLE_RATIONALE = "can_show_ble_rationale"
+        private const val PRIVACY_POLICY_URL = "https://github.com/GN998/LibreCaBLE/blob/main/PRIVACY.md"
 
         // Unify both authenticator (advertise/connect) and client (scan/connect) NEARBY_DEVICES permissions at a single boundary
         private val BLE_PERMISSIONS = arrayOf(
@@ -152,6 +153,9 @@ class FidoUriHandlerActivity : AppCompatActivity() {
             .setShowAsAction(MenuItem.SHOW_AS_ACTION_NEVER)
         menu.add(Menu.NONE, 1, Menu.NONE, "☁\uFE0E Extended Domain Settings")
             .setShowAsAction(MenuItem.SHOW_AS_ACTION_NEVER)
+        // Pair BMP U+2139 with U+FE0E (VS15) to match monochrome glyph width and alignment of sibling items
+        menu.add(Menu.NONE, 3, Menu.NONE, "ℹ\uFE0E Privacy Policy")
+            .setShowAsAction(MenuItem.SHOW_AS_ACTION_NEVER)
         return true
     }
 
@@ -162,6 +166,10 @@ class FidoUriHandlerActivity : AppCompatActivity() {
         }
         2 -> {
             openCredentialProviderSettings()
+            true
+        }
+        3 -> {
+            openPrivacyPolicy()
             true
         }
         else -> super.onOptionsItemSelected(item)
@@ -221,6 +229,15 @@ class FidoUriHandlerActivity : AppCompatActivity() {
             startIntentSender(pendingIntent.intentSender, null, 0, 0, 0)
         } catch (e: Exception) {
             Toast.makeText(this, "Open Settings > Passwords & passkeys to enable LibreCaBLE", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private fun openPrivacyPolicy() {
+        try {
+            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(PRIVACY_POLICY_URL)))
+        } catch (e: Exception) {
+            // Fall back to showing the URL on stripped AOSP profiles without an installed browser handler
+            Toast.makeText(this, PRIVACY_POLICY_URL, Toast.LENGTH_LONG).show()
         }
     }
 
