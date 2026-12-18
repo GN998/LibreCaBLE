@@ -33,6 +33,7 @@ import androidx.credentials.exceptions.GetCredentialException
 import androidx.credentials.exceptions.GetCredentialUnknownException
 import androidx.credentials.exceptions.NoCredentialException
 import androidx.credentials.exceptions.domerrors.ConstraintError
+import androidx.credentials.exceptions.domerrors.DomError
 import androidx.credentials.exceptions.domerrors.InvalidStateError
 import androidx.credentials.exceptions.domerrors.NotAllowedError
 import androidx.credentials.exceptions.domerrors.NotSupportedError
@@ -42,6 +43,7 @@ import androidx.credentials.exceptions.publickeycredential.GetPublicKeyCredentia
 import androidx.credentials.provider.PendingIntentHandler
 import com.dev.fido.bridge.client.ctap.ClientWebAuthnAssembler
 import com.dev.fido.bridge.client.ctap.PreparedClientCeremony
+import com.dev.fido.bridge.client.ctap.WebAuthnDomException
 import com.dev.fido.bridge.client.provider.BridgeCredentialProviderService
 import com.dev.fido.bridge.client.provider.PrivilegedAllowlist
 import com.dev.fido.bridge.client.qr.HybridQrGenerator
@@ -199,11 +201,11 @@ class ClientQrPromptActivity : AppCompatActivity() {
                 throw e
             } catch (e: SecurityException) {
                 Log.w("ClientQrPrompt", "Caller origin verification rejected: ${e.message}")
-                failCeremony(e.message ?: "Caller origin verification failed", isSecurityError = true)
+                failCeremony(e.message ?: "Caller origin verification failed", SecurityError())
                 return@launch
             } catch (e: Exception) {
                 Log.e("ClientQrPrompt", "Failed to parse CredentialProvider request", e)
-                failCeremony(e.message ?: "Invalid WebAuthn request")
+                failCeremony(e.message ?: "Invalid WebAuthn request", (e as? WebAuthnDomException)?.domError)
                 return@launch
             } finally {
                 isAuthorizing = false
@@ -379,11 +381,11 @@ class ClientQrPromptActivity : AppCompatActivity() {
         GetCredentialCancellationException("User dismissed QR code prompt")
     )
 
-    // Emit standard *UnknownException instead of 3rd-party *CustomException so passkey callers do not drop non-DOM client failures
-    private fun failCeremony(message: String, isSecurityError: Boolean = false) = finishWithError(
-        if (isSecurityError) CreatePublicKeyCredentialDomException(SecurityError(), message)
+    // Emit a type-matched *PublicKeyCredentialDomException when a WebAuthn DomError is resolved, or *UnknownException otherwise
+    private fun failCeremony(message: String, domError: DomError? = null) = finishWithError(
+        if (domError != null) CreatePublicKeyCredentialDomException(domError, message)
         else CreateCredentialUnknownException(message),
-        if (isSecurityError) GetPublicKeyCredentialDomException(SecurityError(), message)
+        if (domError != null) GetPublicKeyCredentialDomException(domError, message)
         else GetCredentialUnknownException(message)
     )
 

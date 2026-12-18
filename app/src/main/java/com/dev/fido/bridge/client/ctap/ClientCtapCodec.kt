@@ -154,13 +154,9 @@ object ClientCtapCodec {
 
     private fun PrfExtensionInput.toCborMap(): Map<String, Any> = buildMap {
         eval?.let { put("eval", it.toCborMap()) }
-        // Encode evalByCredential keys as raw credential ID byte strings per hybrid CTAP2 wire format
-        evalByCredential?.mapNotNull { (credIdB64, vals) ->
-            val credIdBytes = CryptoUtils.decodeBase64Url(credIdB64).takeIf { it.isNotEmpty() }
-                ?: return@mapNotNull null
-            credIdBytes to vals.toCborMap()
-        }?.takeIf { it.isNotEmpty() }?.let { entries ->
-            put("evalByCredential", entries.toMap())
+        // Encode entry-validated Base64URL credential IDs directly as raw CTAP2 byte strings
+        evalByCredential?.let { byCred ->
+            put("evalByCredential", byCred.entries.associate { (id, vals) -> CryptoUtils.decodeBase64Url(id) to vals.toCborMap() })
         }
     }
 
