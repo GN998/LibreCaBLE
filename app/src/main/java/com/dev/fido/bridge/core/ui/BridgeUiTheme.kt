@@ -29,7 +29,7 @@ object BridgeUiTheme {
     // Pair high-tone badge fills with dark glyphs to exceed WCAG 2.1 AA/AAA contrast thresholds
     const val COLOR_BADGE_SUCCESS = 0xFF34D399.toInt()
     private const val COLOR_ON_BADGE_SUCCESS = 0xFF052E16.toInt()
-    private const val COLOR_ERROR = 0xFFF28B82.toInt()
+    const val COLOR_ERROR = 0xFFF28B82.toInt()
     private const val COLOR_ON_ERROR = 0xFF3B0907.toInt()
     const val SHEET_STAGE_SIZE_DP = 230
 

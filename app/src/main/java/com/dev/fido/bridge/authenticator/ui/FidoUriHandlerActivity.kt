@@ -1,20 +1,29 @@
 package com.dev.fido.bridge.authenticator.ui
 
+import android.Manifest
+import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Typeface
+import android.net.Uri
 import android.os.Bundle
+import android.provider.Settings
 import android.text.InputFilter
 import android.text.InputType
+import android.util.TypedValue
 import android.view.Gravity
 import android.view.Menu
 import android.view.MenuItem
+import android.view.View
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.credentials.CredentialManager
@@ -28,26 +37,82 @@ import com.dev.fido.bridge.core.ui.BridgeUiTheme.dp
  */
 class FidoUriHandlerActivity : AppCompatActivity() {
 
+    companion object {
+        private const val STATE_CAN_SHOW_BLE_RATIONALE = "can_show_ble_rationale"
+
+        // Unify both authenticator (advertise/connect) and client (scan/connect) NEARBY_DEVICES permissions at a single boundary
+        private val BLE_PERMISSIONS = arrayOf(
+            Manifest.permission.BLUETOOTH_ADVERTISE,
+            Manifest.permission.BLUETOOTH_SCAN,
+            Manifest.permission.BLUETOOTH_CONNECT
+        )
+    }
+
+    private lateinit var blePermissionView: TextView
+    private var canShowBleRationale = false
+
+    private val blePermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { results ->
+        refreshBlePermissionUi()
+        val stillMissing = missingBlePermissions()
+        // Redirect to App Info only when Android suppressed the system dialog (rationale false both before and after a non-cancelled grant result)
+        if (results.isNotEmpty() && stillMissing.isNotEmpty() &&
+            !canShowBleRationale && stillMissing.none(::shouldShowRequestPermissionRationale)
+        ) {
+            try {
+                startActivity(
+                    Intent(
+                        Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                        Uri.fromParts("package", packageName, null)
+                    )
+                )
+            } catch (e: Exception) {
+                Toast.makeText(this, "Enable Nearby devices permission in App Settings", Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Restore pre-request rationale snapshot across configuration changes while the system permission dialog is open
+        canShowBleRationale = savedInstanceState?.getBoolean(STATE_CAN_SHOW_BLE_RATIONALE, false) == true
 
-        val tv = TextView(this).apply {
-            text = "Ready to scan FIDO QR code.\n\n➜ Enable Client Provider\n  Tap ⋮ in the top-right menu."
+        val selectableBgRes = TypedValue().let { tv ->
+            if (theme.resolveAttribute(android.R.attr.selectableItemBackground, tv, true)) tv.resourceId else 0
+        }
+
+        val headerView = TextView(this).apply {
+            text = "Ready to scan FIDO QR code."
             textSize = 14f
             typeface = Typeface.MONOSPACE
             setTextColor(BridgeUiTheme.COLOR_TEXT_TERMINAL)
-            gravity = Gravity.START or Gravity.TOP
-            setLineSpacing(dp(6).toFloat(), 1.1f)
             val padCard = dp(20)
             setPadding(padCard, padCard, padCard, padCard)
-            val r = dp(14).toFloat()
-            background = createCardBackground(FloatArray(8) { r })
+        }
+
+        blePermissionView = createDashboardRow("", selectableBgRes, ::requestOrVerifyBlePermissions)
+
+        val r = dp(14).toFloat()
+        val dashboardCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            // Set uniform cornerRadius so Outline.setRoundRect clips child touch ripples inside the card border
+            background = createCardBackground(FloatArray(8) { r }).apply { cornerRadius = r }
+            clipToOutline = true
+            addView(headerView)
+            addDivider()
+            addView(blePermissionView)
+            addDivider()
+            // Append U+FE0E (VS15) to force monochrome text glyph rendering under AppCompat EmojiCompat
+            addView(createDashboardRow("⚙\uFE0E Enable Client Provider", selectableBgRes, ::openCredentialProviderSettings))
+            addDivider()
+            addView(createDashboardRow("☁\uFE0E Extended Domain Settings", selectableBgRes, ::showTunnelSettingsDialog))
         }
 
         val scrollContainer = ScrollView(this).apply {
             clipToPadding = false
             setBackgroundColor(BridgeUiTheme.COLOR_TERMINAL_BG)
-            addView(tv, FrameLayout.LayoutParams(
+            addView(dashboardCard, FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.WRAP_CONTENT
             ))
@@ -70,30 +135,93 @@ class FidoUriHandlerActivity : AppCompatActivity() {
         setContentView(scrollContainer)
     }
 
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putBoolean(STATE_CAN_SHOW_BLE_RATIONALE, canShowBleRationale)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        // Resync permission indicator on initial display and when returning from system settings
+        refreshBlePermissionUi()
+    }
+
     override fun onCreateOptionsMenu(menu: Menu): Boolean {
         // Group all actions inside the overflow menu with paired leading icons for vertical text alignment
-        menu.add(Menu.NONE, 2, Menu.NONE, "🔑 Enable Client Provider")
+        menu.add(Menu.NONE, 2, Menu.NONE, "⚙\uFE0E Enable Client Provider")
             .setShowAsAction(MenuItem.SHOW_AS_ACTION_NEVER)
-        menu.add(Menu.NONE, 1, Menu.NONE, "⚙ Extended Domain Settings")
+        menu.add(Menu.NONE, 1, Menu.NONE, "☁\uFE0E Extended Domain Settings")
             .setShowAsAction(MenuItem.SHOW_AS_ACTION_NEVER)
         return true
     }
 
-    override fun onOptionsItemSelected(item: MenuItem): Boolean {
-        if (item.itemId == 1) {
+    override fun onOptionsItemSelected(item: MenuItem): Boolean = when (item.itemId) {
+        1 -> {
             showTunnelSettingsDialog()
-            return true
-        } else if (item.itemId == 2) {
-            try {
-                val pendingIntent = CredentialManager.create(this).createSettingsPendingIntent()
-                // Launch system credential provider settings directly without deprecated result tracking
-                startIntentSender(pendingIntent.intentSender, null, 0, 0, 0)
-            } catch (e: Exception) {
-                Toast.makeText(this, "Open Settings > Passwords & passkeys to enable LibreCaBLE", Toast.LENGTH_LONG).show()
-            }
-            return true
+            true
         }
-        return super.onOptionsItemSelected(item)
+        2 -> {
+            openCredentialProviderSettings()
+            true
+        }
+        else -> super.onOptionsItemSelected(item)
+    }
+
+    private fun LinearLayout.addDivider() {
+        addView(
+            View(context).apply { setBackgroundColor(BridgeUiTheme.COLOR_CARD_BORDER) },
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(1).coerceAtLeast(1))
+        )
+    }
+
+    private fun createDashboardRow(label: String, selectableBgRes: Int, onClick: () -> Unit): TextView =
+        TextView(this).apply {
+            text = label
+            textSize = 14f
+            typeface = Typeface.MONOSPACE
+            setTextColor(BridgeUiTheme.COLOR_TEXT_TERMINAL)
+            gravity = Gravity.START or Gravity.CENTER_VERTICAL
+            setLineSpacing(dp(4).toFloat(), 1.05f)
+            val hPad = dp(20)
+            val vPad = dp(16)
+            setPadding(hPad, vPad, hPad, vPad)
+            if (selectableBgRes != 0) setBackgroundResource(selectableBgRes)
+            setOnClickListener { onClick() }
+        }
+
+    private fun missingBlePermissions(): List<String> = BLE_PERMISSIONS.filter {
+        ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED
+    }
+
+    private fun refreshBlePermissionUi() {
+        if (missingBlePermissions().isEmpty()) {
+            blePermissionView.text = "\u16D2 Bluetooth permissions complete\n  Advertise, scan, and connect granted"
+            blePermissionView.setTextColor(BridgeUiTheme.COLOR_BADGE_SUCCESS)
+        } else {
+            blePermissionView.text = "\u16D2 Bluetooth permissions incomplete\n  Tap to grant nearby device access"
+            blePermissionView.setTextColor(BridgeUiTheme.COLOR_ERROR)
+        }
+    }
+
+    private fun requestOrVerifyBlePermissions() {
+        val missing = missingBlePermissions()
+        if (missing.isEmpty()) {
+            refreshBlePermissionUi()
+            Toast.makeText(this, "Bluetooth permissions are complete", Toast.LENGTH_SHORT).show()
+            return
+        }
+        canShowBleRationale = missing.any(::shouldShowRequestPermissionRationale)
+        blePermissionLauncher.launch(missing.toTypedArray())
+    }
+
+    private fun openCredentialProviderSettings() {
+        try {
+            val pendingIntent = CredentialManager.create(this).createSettingsPendingIntent()
+            // Launch system credential provider settings directly without deprecated result tracking
+            startIntentSender(pendingIntent.intentSender, null, 0, 0, 0)
+        } catch (e: Exception) {
+            Toast.makeText(this, "Open Settings > Passwords & passkeys to enable LibreCaBLE", Toast.LENGTH_LONG).show()
+        }
     }
 
     private fun showTunnelSettingsDialog() {
