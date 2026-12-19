@@ -66,20 +66,19 @@ A lightweight, standalone FIDO2 hybrid transport (CTAP 2.3 §11.5 / PXP v1.0, hi
 * **Provider rejects authentication (`SecurityException` / Operation Denied)**: Your local provider has not allowlisted `com.dev.fido.bridge` (or your self-signed SHA-256 fingerprint) for `CREDENTIAL_MANAGER_SET_ORIGIN`.
 * **Cannot screenshot Client QR code**: Expected; `ClientQrPromptActivity` sets `FLAG_SECURE` to protect the ephemeral `FIDO:/` secret.
 * **Falls back to WebSocket instead of BLE L2CAP**: Either device lacks BLE Extended Advertising, or L2CAP setup exceeded 2.6 s.
-* **Timeouts**: 60 s handshake timeout (Authenticator), 90 s ceremony timeout (Client); QR codes older than 120 s are flagged as potentially expired in launcher mode.
+* **Timeouts**: 60 s handshake timeout (Authenticator), 90 s ceremony timeout (Client).
 * **Missing in same-device tests**: Expected; `BridgeCredentialProviderService` ignores requests from its own package to prevent self-looping.
 
 </details>
 
 ## Security, Privacy & Build Provenance
 
-* **Privacy Policy**: Local-only processing with no telemetry; see [PRIVACY.md](PRIVACY.md).
+* **Privacy Policy**: Stateless processing with no accounts or telemetry; see [PRIVACY.md](PRIVACY.md).
 * **Trusted Releases**: Official APKs (`v1.5.2+`) are built via GitHub Actions and locked as GitHub Immutable Releases.
-* **Disclaimer**: Experimental Proof of Concept without formal security audits. Not affiliated with, endorsed by, or sponsored by the FIDO Alliance, Google, or the microG Project.
-
+* **Disclaimer**: Experimental Proof of Concept without formal security audits. The built-in default tunnel service is provided "as-is" on a best-effort basis with no availability guarantee and may be rate-limited or discontinued at any time. Not affiliated with, endorsed by, or sponsored by the FIDO Alliance, Google, or the microG Project.
 ## License & Acknowledgments
 
-Licensed under [GPLv3](LICENSE).
+Licensed under [GPLv3](LICENSE). See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for third-party licenses.
 
 * **[microG GmsCore](https://github.com/microg/GmsCore/)**: Protocol logic inspired by microG GmsCore ([Apache 2.0](https://github.com/microg/GmsCore/blob/master/LICENSE)).
 * **[FIDO Alliance](https://fidoalliance.org/) & [W3C](https://www.w3.org/TR/webauthn-3/)**: CTAP 2.3, PXP, and WebAuthn specifications. 
