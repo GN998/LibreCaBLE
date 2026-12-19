@@ -1,14 +1,21 @@
 # LibreCaBLE
 
 ![Android 14+](https://img.shields.io/badge/Android-14%2B%20(API%2034%2B)-3DDC84?logo=android&logoColor=white)
-![Google Play Services: Not Required](https://img.shields.io/badge/Google_Play_Services-Not_Required-brightgreen)
 ![License: GPLv3](https://img.shields.io/badge/License-GPLv3-blue.svg)
 ![Vibe Coded](https://img.shields.io/badge/LLM-Vibe_Coded-orange)
 
 A lightweight, standalone FIDO2 hybrid transport (CTAP 2.3 §11.5 / PXP v1.0, historically `caBLE v2`) passkey bridge for Android 14+ (API 34+). Works on **both stock Android devices and custom ROMs**—with **no Google Play Services required**—as an **Authenticator** (scan QR) or a **Client Platform** (display QR).
 
+#### Download:
+[![Add to Obtainium](https://img.shields.io/badge/Add_to-Obtainium-6438B5?style=for-the-badge&logo=android&logoColor=white)](https://apps.obtainium.imranr.dev/redirect?r=obtainium%3A%2F%2Fadd%2Fhttps%3A%2F%2Fgithub.com%2FGN998%2FLibreCaBLE)
+[![GitHub Releases](https://img.shields.io/github/v/release/GN998/LibreCaBLE?style=for-the-badge&logo=github&logoColor=white&label=GitHub%20Releases&color=2ea44f)](https://github.com/GN998/LibreCaBLE/releases/latest)
+
 <p align="center">
-  <img src="docs/demo.webp" width="320" alt="LibreCaBLE Demo" />
+  <img src="docs/demo.webp" width="19%" alt="LibreCaBLE Demo" />
+  <img src="docs/librecable-main.png" width="19%" alt="Main Screen" />
+  <img src="docs/librecable-authenticator.png" width="19%" alt="Authenticator Connecting" />
+  <img src="docs/librecable-authenticator-y.png" width="19%" alt="Authenticator Completed" />
+  <img src="docs/librecable-client-qr.png" width="19%" alt="Client QR Code" />
 </p>
 
 ## Features
@@ -22,9 +29,10 @@ A lightweight, standalone FIDO2 hybrid transport (CTAP 2.3 §11.5 / PXP v1.0, hi
 1. **Install**: Download the signed APK from **GitHub Releases** (requires **Android 14+** with Bluetooth enabled; grant Nearby Devices permissions when prompted).
 2. **Authenticator Mode (Scan QR)**:
    * Your local `CredentialManager` provider must permit `CREDENTIAL_MANAGER_SET_ORIGIN` for LibreCaBLE:
-     * **[Authnkey](https://github.com/mimi89999/Authnkey)**: Works out of the box (no `prf` support yet).
      * **[Bitwarden](https://github.com/bitwarden/android)**: Confirm the local trust prompt during authentication.
+     * **[Authnkey](https://github.com/mimi89999/Authnkey)**: Works out of the box (no `prf` support yet).
      * **[Monica](https://github.com/Monica-Pass/Monica)**: Works out of the box.
+     * **[Keyguard](https://github.com/AChep/keyguard-app)**: Support coming in the next Keyguard release.
      * **Other providers**: Must officially allowlist LibreCaBLE or support local user trust; for open-source providers, you can add this entry and rebuild:
        * **Package**: `com.dev.fido.bridge`
        * **SHA-256**: `86:44:E2:17:76:07:C7:5C:BC:B7:E3:DE:0E:AB:3E:BB:E6:3B:0B:59:56:BC:1C:A0:DB:EC:53:3E:49:31:1F:E1`
