@@ -114,3 +114,41 @@ dependencies {
     // Matrix-only QR code generator for CTAP 2.3 client hybrid flow
     implementation("com.google.zxing:core:3.5.4")
 }
+
+// Stage root LICENSE and THIRD_PARTY_NOTICES.md into APK META-INF/librecable/ from a single source of truth
+// so standalone APKs carry required GPLv3 and third-party license notices without overriding AGP's /META-INF/LICENSE JAR collision filter.
+@DisableCachingByDefault(because = "Copying local legal text files is faster than cache serialization")
+abstract class StageLegalResourcesTask : DefaultTask() {
+    @get:InputFiles
+    @get:PathSensitive(PathSensitivity.RELATIVE)
+    abstract val legalFiles: ConfigurableFileCollection
+
+    @get:OutputDirectory
+    abstract val outputDirectory: DirectoryProperty
+
+    @TaskAction
+    fun stage() {
+        val outDir = outputDirectory.get().asFile
+        outDir.deleteRecursively()
+        val metaInfDir = outDir.resolve("META-INF/librecable").apply { mkdirs() }
+        legalFiles.files.forEach { file ->
+            file.copyTo(metaInfDir.resolve(file.name), overwrite = true)
+        }
+    }
+}
+
+val rootLegalFiles = rootProject.files("LICENSE", "THIRD_PARTY_NOTICES.md")
+
+androidComponents {
+    onVariants { variant ->
+        // Register per variant so AGP owns each task's outputDirectory lifecycle without property overwrite conflicts
+        val taskName = "stage${variant.name.replaceFirstChar { it.uppercaseChar() }}LegalResources"
+        val stageTask = tasks.register<StageLegalResourcesTask>(taskName) {
+            legalFiles.from(rootLegalFiles)
+        }
+        variant.sources.resources?.addGeneratedSourceDirectory(
+            stageTask,
+            StageLegalResourcesTask::outputDirectory
+        )
+    }
+}
