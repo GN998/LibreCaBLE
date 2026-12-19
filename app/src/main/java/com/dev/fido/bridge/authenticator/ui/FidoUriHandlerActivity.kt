@@ -1,6 +1,7 @@
 package com.dev.fido.bridge.authenticator.ui
 
 import android.Manifest
+import android.content.ComponentName
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Typeface
@@ -9,6 +10,10 @@ import android.os.Bundle
 import android.provider.Settings
 import android.text.InputFilter
 import android.text.InputType
+import android.text.SpannableString
+import android.text.Spanned
+import android.text.style.ForegroundColorSpan
+import android.text.style.RelativeSizeSpan
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.Menu
@@ -27,6 +32,7 @@ import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.credentials.CredentialManager
+import com.dev.fido.bridge.client.provider.BridgeCredentialProviderService
 import com.dev.fido.bridge.core.security.TunnelConfigManager
 import com.dev.fido.bridge.core.ui.BridgeUiTheme
 import com.dev.fido.bridge.core.ui.BridgeUiTheme.createCardBackground
@@ -50,12 +56,13 @@ class FidoUriHandlerActivity : AppCompatActivity() {
     }
 
     private lateinit var blePermissionView: TextView
+    private lateinit var clientProviderView: TextView
     private var canShowBleRationale = false
 
     private val blePermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
     ) { results ->
-        refreshBlePermissionUi()
+        refreshStatusUi()
         val stillMissing = missingBlePermissions()
         // Redirect to App Info only when Android suppressed the system dialog (rationale false both before and after a non-cancelled grant result)
         if (results.isNotEmpty() && stillMissing.isNotEmpty() &&
@@ -83,37 +90,25 @@ class FidoUriHandlerActivity : AppCompatActivity() {
             if (theme.resolveAttribute(android.R.attr.selectableItemBackground, tv, true)) tv.resourceId else 0
         }
 
-        val headerView = TextView(this).apply {
-            text = "Ready to scan FIDO QR code."
-            textSize = 14f
-            typeface = Typeface.MONOSPACE
-            setTextColor(BridgeUiTheme.COLOR_TEXT_TERMINAL)
-            val padCard = dp(20)
-            setPadding(padCard, padCard, padCard, padCard)
-        }
-
         blePermissionView = createDashboardRow("", selectableBgRes, ::requestOrVerifyBlePermissions)
+        clientProviderView = createDashboardRow("", selectableBgRes, ::openCredentialProviderSettings)
 
-        val r = dp(14).toFloat()
-        val dashboardCard = LinearLayout(this).apply {
+        val dashboardContainer = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            // Set uniform cornerRadius so Outline.setRoundRect clips child touch ripples inside the card border
-            background = createCardBackground(FloatArray(8) { r }).apply { cornerRadius = r }
-            clipToOutline = true
-            addView(headerView)
-            addDivider()
-            addView(blePermissionView)
-            addDivider()
-            // Append U+FE0E (VS15) to force monochrome text glyph rendering under AppCompat EmojiCompat
-            addView(createDashboardRow("⚙\uFE0E Enable Client Provider", selectableBgRes, ::openCredentialProviderSettings))
-            addDivider()
-            addView(createDashboardRow("☁\uFE0E Extended Domain Settings", selectableBgRes, ::showTunnelSettingsDialog))
+            addView(createCardGroup(blePermissionView, clientProviderView))
+            addView(
+                createCardGroup(createDashboardRow("Extended Domain Settings", selectableBgRes, ::showTunnelSettingsDialog)),
+                LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { topMargin = dp(16) }
+            )
         }
 
         val scrollContainer = ScrollView(this).apply {
             clipToPadding = false
             setBackgroundColor(BridgeUiTheme.COLOR_TERMINAL_BG)
-            addView(dashboardCard, FrameLayout.LayoutParams(
+            addView(dashboardContainer, FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.WRAP_CONTENT
             ))
@@ -143,18 +138,16 @@ class FidoUriHandlerActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
-        // Resync permission indicator on initial display and when returning from system settings
-        refreshBlePermissionUi()
+        // Resync permission and credential provider indicators on initial display and when returning from system settings
+        refreshStatusUi()
     }
 
     override fun onCreateOptionsMenu(menu: Menu): Boolean {
-        // Group all actions inside the overflow menu with paired leading icons for vertical text alignment
-        menu.add(Menu.NONE, 2, Menu.NONE, "⚙\uFE0E Enable Client Provider")
+        menu.add(Menu.NONE, 2, Menu.NONE, "Enable Client Provider")
             .setShowAsAction(MenuItem.SHOW_AS_ACTION_NEVER)
-        menu.add(Menu.NONE, 1, Menu.NONE, "☁\uFE0E Extended Domain Settings")
+        menu.add(Menu.NONE, 1, Menu.NONE, "Extended Domain Settings")
             .setShowAsAction(MenuItem.SHOW_AS_ACTION_NEVER)
-        // Pair BMP U+2139 with U+FE0E (VS15) to match monochrome glyph width and alignment of sibling items
-        menu.add(Menu.NONE, 3, Menu.NONE, "ℹ\uFE0E Privacy Policy")
+        menu.add(Menu.NONE, 3, Menu.NONE, "Privacy Policy")
             .setShowAsAction(MenuItem.SHOW_AS_ACTION_NEVER)
         return true
     }
@@ -175,11 +168,23 @@ class FidoUriHandlerActivity : AppCompatActivity() {
         else -> super.onOptionsItemSelected(item)
     }
 
-    private fun LinearLayout.addDivider() {
-        addView(
-            View(context).apply { setBackgroundColor(BridgeUiTheme.COLOR_CARD_BORDER) },
-            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(1).coerceAtLeast(1))
-        )
+    private fun createCardGroup(vararg rows: View): LinearLayout {
+        val r = dp(14).toFloat()
+        return LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            // Set uniform cornerRadius so Outline.setRoundRect clips child touch ripples inside each card border
+            background = createCardBackground(FloatArray(8) { r }).apply { cornerRadius = r }
+            clipToOutline = true
+            rows.forEachIndexed { index, row ->
+                if (index > 0) {
+                    addView(
+                        View(context).apply { setBackgroundColor(BridgeUiTheme.COLOR_CARD_BORDER) },
+                        LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(1).coerceAtLeast(1))
+                    )
+                }
+                addView(row)
+            }
+        }
     }
 
     private fun createDashboardRow(label: String, selectableBgRes: Int, onClick: () -> Unit): TextView =
@@ -201,20 +206,32 @@ class FidoUriHandlerActivity : AppCompatActivity() {
         ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED
     }
 
-    private fun refreshBlePermissionUi() {
-        if (missingBlePermissions().isEmpty()) {
-            blePermissionView.text = "\u16D2 Bluetooth permissions complete\n  Advertise, scan, and connect granted"
-            blePermissionView.setTextColor(BridgeUiTheme.COLOR_BADGE_SUCCESS)
-        } else {
-            blePermissionView.text = "\u16D2 Bluetooth permissions incomplete\n  Tap to grant nearby device access"
-            blePermissionView.setTextColor(BridgeUiTheme.COLOR_ERROR)
+    private fun refreshStatusUi() {
+        blePermissionView.setRowStatus("Bluetooth Permissions", missingBlePermissions().isEmpty())
+        clientProviderView.setRowStatus("Enable Client Provider", isClientProviderEnabled())
+    }
+
+    // Guard against platform NullPointerException on API 34 devices when the system credential service is absent
+    private fun isClientProviderEnabled(): Boolean = runCatching {
+        getSystemService(android.credentials.CredentialManager::class.java)
+            ?.isEnabledCredentialProviderService(ComponentName(this, BridgeCredentialProviderService::class.java)) == true
+    }.getOrDefault(false)
+
+    private fun TextView.setRowStatus(title: String, enabled: Boolean) {
+        val status = if (enabled) "Enabled" else "Not enabled"
+        val full = "$title\n$status"
+        val start = full.length - status.length
+        val color = if (enabled) BridgeUiTheme.COLOR_BADGE_SUCCESS else BridgeUiTheme.COLOR_ERROR
+        text = SpannableString(full).apply {
+            // Scale subtitle relative to the 14sp row text size to respect system font-size preferences
+            setSpan(RelativeSizeSpan(12f / 14f), start, full.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            setSpan(ForegroundColorSpan(color), start, full.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
         }
     }
 
     private fun requestOrVerifyBlePermissions() {
         val missing = missingBlePermissions()
         if (missing.isEmpty()) {
-            refreshBlePermissionUi()
             Toast.makeText(this, "Bluetooth permissions are complete", Toast.LENGTH_SHORT).show()
             return
         }
