@@ -61,7 +61,7 @@ android {
     }
 
     defaultConfig {
-        applicationId = "com.dev.fido.bridge"
+        applicationId = "io.github.gn998.librecable"
         minSdk = 34
         targetSdk = 37
         versionCode = 27
