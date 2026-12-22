@@ -32,12 +32,11 @@ object PrivilegedAllowlist {
     @Volatile
     private var cachedAllowlistJson: String? = null
 
-    // Reuse SharedHttpClient pool/TLS while overriding infinite WebSocket readTimeout and blocking redirect spoofing
+    // Reuse SharedHttpClient pool/TLS while blocking redirect spoofing and bounding full body reads
     private val dalHttpClient by lazy {
         SharedHttpClient.sharedClient.newBuilder()
             .followRedirects(false)
             .followSslRedirects(false)
-            .readTimeout(5, TimeUnit.SECONDS)
             .callTimeout(6, TimeUnit.SECONDS)
             .build()
     }

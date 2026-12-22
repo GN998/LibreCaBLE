@@ -23,7 +23,8 @@ object SharedHttpClient {
             // Disable Nagle's algorithm so back-to-back handshake frames flush without waiting for TCP ACK
             .socketFactory(TcpNoDelaySocketFactory())
             .connectTimeout(4, TimeUnit.SECONDS)
-            .readTimeout(0, TimeUnit.SECONDS)
+            // Bound TLS and HTTP 101 upgrade reads; OkHttp clears idle timeouts after WebSocket upgrade
+            .readTimeout(5, TimeUnit.SECONDS)
             .writeTimeout(30, TimeUnit.SECONDS)
             .pingInterval(15, TimeUnit.SECONDS)
             .build()
