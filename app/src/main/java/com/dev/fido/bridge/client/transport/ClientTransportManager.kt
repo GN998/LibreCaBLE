@@ -30,8 +30,8 @@ class ClientTransportManager(
     private val bleScanner: HybridBleScanner
 ) {
     companion object {
-        // Bound blocking L2CAP socket connect to 2.6s (+ 60ms HCI scan settle = ~2.66s) when a tunnel route exists
-        private const val L2CAP_CONNECT_TIMEOUT_MS = 2_600L
+        // Bound blocking L2CAP socket connect to 2.0s when a tunnel route exists
+        private const val L2CAP_CONNECT_TIMEOUT_MS = 2_000L
     }
 
     private val transportScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
