@@ -152,7 +152,6 @@ class ClientTransportManager(
             identityPrivateKey = qrSession.identityPrivateKey,
             uncompressedIdentityPubKey = qrSession.uncompressedIdentityPublicKey
         )
-        val awaitingPostHandshake = AtomicBoolean(true)
         val completed = AtomicBoolean(false)
         val negotiatedCommand = AtomicReference<ClientCtapCodec.NegotiatedCommand?>(null)
         val commandByte: Byte = when (ctapRequest) {
@@ -171,7 +170,6 @@ class ClientTransportManager(
         fun onChannelConnected(sourceChannel: PxpDataChannel) {
             if (activeChannel === sourceChannel) {
                 // Build a fresh KNpsk0 ClientHello per connection attempt so fallback channels never reuse mutated handshake state
-                awaitingPostHandshake.set(true)
                 negotiatedCommand.set(null)
                 val clientHello = noiseSession.startHandshakeAndBuildClientHello(psk)
                 sourceChannel.sendFrame(clientHello)
@@ -181,11 +179,10 @@ class ClientTransportManager(
         fun onChannelMessage(sourceChannel: PxpDataChannel, frame: ByteArray) {
             if (activeChannel !== sourceChannel) return
             try {
+                val currentNegotiated = negotiatedCommand.get()
                 if (!noiseSession.isHandshakeComplete) {
                     noiseSession.processServerHello(frame)
-                    onPeerConnected?.invoke()
-                    onStatusUpdate?.invoke("Connected")
-                } else if (awaitingPostHandshake.compareAndSet(true, false)) {
+                } else if (currentNegotiated == null) {
                     val postHandshakeBytes = noiseSession.decrypt(frame)
                     // Enforce canonical CBOR and verify peer "ctap" feature support (defaulting absent Key 3 to ["ctap"]) per CTAP 2.3 §11.5.1.2 & §7.6.1
                     val postMap = CtapCodec.SimpleCbor.read(postHandshakeBytes) as? Map<*, *>
@@ -202,8 +199,9 @@ class ClientTransportManager(
                     val negotiated = ClientCtapCodec.encodeRequest(ctapRequest, getInfoBytes)
                     negotiatedCommand.set(negotiated)
 
-                    // Send framed CTAP command (0x01 = typeCTAP || commandByte || CBOR) before dispatching UI status update
+                    // Send framed CTAP command (0x01 = typeCTAP || commandByte || CBOR) before hiding QR and updating UI per PXP v1.0 §6.2
                     sendEncryptedFrame(sourceChannel, byteArrayOf(0x01) + negotiated.payload)
+                    onPeerConnected?.invoke()
                     onStatusUpdate?.invoke("Verify on other device...")
                 } else {
                     val decrypted = noiseSession.decrypt(frame)
@@ -212,7 +210,7 @@ class ClientTransportManager(
                         0x01 -> {
                             // typeCTAP response from authenticator
                             val rawCtapResp = decrypted.copyOfRange(1, decrypted.size)
-                            val parsedResp = ClientCtapCodec.decodeResponse(commandByte, rawCtapResp, negotiatedCommand.get())
+                            val parsedResp = ClientCtapCodec.decodeResponse(commandByte, rawCtapResp, currentNegotiated)
 
                             // Send typeShutdown (0x00) to close the hybrid transaction cleanly per PXP §6.2
                             runCatching { sendEncryptedFrame(sourceChannel, byteArrayOf(0x00)) }
