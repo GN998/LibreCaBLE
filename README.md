@@ -71,7 +71,7 @@ A lightweight, standalone FIDO2 hybrid transport (CTAP 2.3 §11.5 / PXP v1.0, hi
 <details>
 <summary>Common issues & expected behaviors</summary>
 
-* **Provider rejects authentication (`SecurityException` / Operation Denied)**: Your local provider has not allowlisted `com.dev.fido.bridge` (or your self-signed SHA-256 fingerprint) for `CREDENTIAL_MANAGER_SET_ORIGIN`.
+* **Provider rejects authentication (`SecurityException` / Operation Denied)**: Your local provider has not allowlisted `io.github.gn998.librecable` (or your self-signed SHA-256 fingerprint) for `CREDENTIAL_MANAGER_SET_ORIGIN`.
 * **Cannot screenshot Client QR code**: Expected; `ClientQrPromptActivity` sets `FLAG_SECURE` to protect the ephemeral `FIDO:/` secret.
 * **Falls back to WebSocket instead of BLE L2CAP**: Either device lacks BLE Extended Advertising, or L2CAP setup exceeded 2.6 s.
 * **Timeouts**: 60 s handshake timeout (Authenticator), 90 s ceremony timeout (Client).
@@ -88,6 +88,6 @@ A lightweight, standalone FIDO2 hybrid transport (CTAP 2.3 §11.5 / PXP v1.0, hi
 
 Licensed under [GPLv3](LICENSE). See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for third-party licenses.
 
-* **[microG GmsCore](https://github.com/microg/GmsCore/)**: Protocol logic inspired by microG GmsCore ([Apache 2.0](https://github.com/microg/GmsCore/blob/master/LICENSE)).
+* **[microG GmsCore](https://github.com/microg/GmsCore/)**: Portions of the hybrid Noise/QR utilities are adapted from microG GmsCore ([Apache 2.0](https://github.com/microg/GmsCore/blob/master/LICENSE)); see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for details.
 * **[FIDO Alliance](https://fidoalliance.org/) & [W3C](https://www.w3.org/TR/webauthn-3/)**: CTAP 2.3, PXP, and WebAuthn specifications. 
 * github & linuxdo

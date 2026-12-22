@@ -1,3 +1,16 @@
+/*
+ * Copyright (C) 2025-2026 LibreCaBLE Contributors
+ *
+ * This file is part of LibreCaBLE and is licensed under the GNU General Public License v3.0
+ * (SPDX-License-Identifier: GPL-3.0-only).
+ *
+ * Portions of this file are adapted from microG GmsCore (org.microg.gms.fido.core.hybrid):
+ *   SPDX-FileCopyrightText: 2025 microG Project Team
+ *   SPDX-License-Identifier: Apache-2.0
+ *
+ * Modified for LibreCaBLE (refactored for CTAP 2.3 / PXP v1.0 compliance and concurrency safety).
+ */
+
 package com.dev.fido.bridge.core.transport.noise
 
 import android.bluetooth.BluetoothDevice

@@ -59,6 +59,18 @@ Includes `com.squareup.okhttp3:okhttp` (`okhttp-android`) and `com.squareup.okio
 
 ---
 
+## Adapted Third-Party Source Code
+
+Both source and binary distributions of LibreCaBLE incorporate modified portions of the following third-party open-source project, licensed under the **Apache License, Version 2.0**:
+
+### microG GmsCore (`org.microg.gms.fido.core.hybrid`)
+* Copyright (C) 2025 microG Project Team
+* License: Apache License, Version 2.0
+* Source: https://github.com/microg/GmsCore
+* Scope & Modifications: Portions of the Noise KNpsk0 cryptographic helpers (`NoiseComponents.kt`, `NoiseSession.kt`) and FIDO QR digit payload decoder (`HybridQrParser.kt`) were adapted from microG GmsCore and modified for LibreCaBLE's CTAP 2.3 / PXP v1.0 implementation.
+
+---
+
 ## Apache License, Version 2.0
 
 Apache License
