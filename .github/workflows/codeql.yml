@@ -3,15 +3,28 @@ name: "CodeQL Advanced"
 on:
   push:
     branches: [ "main" ]
+    paths-ignore:
+      - '**.md'
+      - 'docs/**'
   pull_request:
     branches: [ "main" ]
   schedule:
     - cron: '39 10 * * 0'
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  # Cancel superseded branch or PR scans when new commits are pushed
+  cancel-in-progress: true
+
 jobs:
   analyze:
     name: Analyze (${{ matrix.language }})
+    # Skip redundant CodeQL scan on release version-bump commits while keeping PR and scheduled scans active
+    if: >-
+      github.event_name != 'push' ||
+      !startsWith(github.event.head_commit.message, 'chore(release):')
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     permissions:
       security-events: write
       actions: read
@@ -29,6 +42,9 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
+        with:
+          # Avoid persisting GITHUB_TOKEN in .git/config during Gradle dependency resolution and compilation
+          persist-credentials: false
 
       - name: Set up JDK 21
         if: matrix.language == 'java-kotlin'
