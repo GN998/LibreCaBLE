@@ -38,9 +38,10 @@ A lightweight, standalone FIDO2 hybrid transport (CTAP 2.3 §11.5 / PXP v1.0, hi
        * **SHA-256**: `86:44:E2:17:76:07:C7:5C:BC:B7:E3:DE:0E:AB:3E:BB:E6:3B:0B:59:56:BC:1C:A0:DB:EC:53:3E:49:31:1F:E1`
    * Use a QR scanner that dispatches `VIEW` intents for `FIDO:/` URIs (e.g., [Binary Eye](https://github.com/markusfisch/BinaryEye)).
 3. **Client Platform Mode (Display QR)**:
-   * Enable **LibreCaBLE** in *Settings > Passwords & passkeys* (or via **⋮ > Enable Client Provider**).
+   * Tap **Enable Client Provider** on the main screen (or via **⋮ > Enable Client Provider**) to enable **LibreCaBLE** in *Settings > Passwords & passkeys*.
    * Select **Scan QR code** under **LibreCaBLE** in the system Passkey prompt and scan it with your authenticator device.
-4. **Extended Domain Settings** (Authenticator Mode, **⋮ > Extended Domain Settings**):
+4. **Extended Domain Settings** (Authenticator Mode):
+   * Tap **Extended Domain Settings** on the main screen (or via **⋮ > Extended Domain Settings**).
    * Try `0` (Google) first; if unreachable, tap **Delete** to restore the default or enter a custom ID (`256–65535`).
 
 ## Feature Support
@@ -73,7 +74,7 @@ A lightweight, standalone FIDO2 hybrid transport (CTAP 2.3 §11.5 / PXP v1.0, hi
 
 * **Provider rejects authentication (`SecurityException` / Operation Denied)**: Your local provider has not allowlisted `io.github.gn998.librecable` (or your self-signed SHA-256 fingerprint) for `CREDENTIAL_MANAGER_SET_ORIGIN`.
 * **Cannot screenshot Client QR code**: Expected; `ClientQrPromptActivity` sets `FLAG_SECURE` to protect the ephemeral `FIDO:/` secret.
-* **Falls back to WebSocket instead of BLE L2CAP**: Either device lacks BLE Extended Advertising, or L2CAP setup exceeded 2.6 s.
+* **Falls back to WebSocket instead of BLE L2CAP**: Either device lacks BLE Extended Advertising, or L2CAP connection failed / exceeded 2.0 s.
 * **Timeouts**: 60 s handshake timeout (Authenticator), 90 s ceremony timeout (Client).
 * **Missing in same-device tests**: Expected; `BridgeCredentialProviderService` ignores requests from its own package to prevent self-looping.
 
@@ -84,6 +85,7 @@ A lightweight, standalone FIDO2 hybrid transport (CTAP 2.3 §11.5 / PXP v1.0, hi
 * **Privacy Policy**: Stateless processing with no accounts or telemetry; see [PRIVACY.md](PRIVACY.md).
 * **Trusted Releases**: Official APKs (`v1.5.2+`) are built via GitHub Actions and locked as GitHub Immutable Releases.
 * **Disclaimer**: Experimental Proof of Concept without formal security audits. The built-in default tunnel service is provided "as-is" on a best-effort basis with no availability guarantee and may be rate-limited or discontinued at any time. Not affiliated with, endorsed by, or sponsored by the FIDO Alliance, Google, or the microG Project.
+
 ## License & Acknowledgments
 
 Licensed under [GPLv3](LICENSE). See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for third-party licenses.
