@@ -26,8 +26,8 @@ class DualPxpChannel(
 ) : PxpDataChannel {
 
     companion object {
-        // Bound pre-advertising WebSocket setup to 2.6s when BLE L2CAP is already listening so high-RTT links cannot stall proximity adverts
-        private const val WS_PRE_ADVERT_TIMEOUT_MS = 2_600L
+        // Bound pre-advertising WebSocket setup to 6s when BLE L2CAP is already listening so high-RTT links cannot stall proximity adverts
+        private const val WS_PRE_ADVERT_TIMEOUT_MS = 6_000L
     }
 
     data class PreparedAdvertParams(
