@@ -201,12 +201,10 @@ object ClientWebAuthnAssembler {
     }
 
     private fun hashPrfValuesJson(valObj: JSONObject): PrfValues? {
-        val firstStr = valObj.optString("first", "").takeIf { it.isNotEmpty() } ?: return null
-        val firstBytes = CryptoUtils.sha256(PRF_HASH_PREFIX + CryptoUtils.decodeBase64Url(firstStr))
-        val secondBytes = valObj.optString("second", "").takeIf { it.isNotEmpty() }?.let {
-            CryptoUtils.sha256(PRF_HASH_PREFIX + CryptoUtils.decodeBase64Url(it))
-        }
-        return PrfValues(first = firstBytes, second = secondBytes)
+        // Match raw String values so 0-byte ("") PRF inputs hash per WebAuthn L3 §10.1.4 while ignoring absent or JSONObject.NULL fields
+        fun hashSalt(key: String) = (valObj.opt(key) as? String)
+            ?.let { CryptoUtils.sha256(PRF_HASH_PREFIX + CryptoUtils.decodeBase64Url(it)) }
+        return hashSalt("first")?.let { PrfValues(first = it, second = hashSalt("second")) }
     }
 
     private fun PrfExtensionOutput.toClientExtensionJson(isRegistration: Boolean): JSONObject = JSONObject().apply {
