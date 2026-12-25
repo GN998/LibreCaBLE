@@ -90,5 +90,6 @@ A lightweight, standalone FIDO2 hybrid transport (CTAP 2.3 §11.5 / PXP v1.0, hi
 Licensed under [GPLv3](LICENSE). See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for third-party licenses.
 
 * **[microG GmsCore](https://github.com/microg/GmsCore/)**: Portions of the hybrid Noise/QR utilities are adapted from microG GmsCore ([Apache 2.0](https://github.com/microg/GmsCore/blob/master/LICENSE)); see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for details.
+* **[Authnkey](https://github.com/mimi89999/Authnkey) ([@mimi89999](https://github.com/mimi89999))**: Early architectural discussion ([Issue #57](https://github.com/mimi89999/Authnkey/issues/57)).
 * **[FIDO Alliance](https://fidoalliance.org/) & [W3C](https://www.w3.org/TR/webauthn-3/)**: CTAP 2.3, PXP, and WebAuthn specifications. 
 * github & linuxdo
