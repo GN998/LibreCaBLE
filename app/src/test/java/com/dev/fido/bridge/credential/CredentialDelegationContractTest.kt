@@ -1,0 +1,466 @@
+package com.dev.fido.bridge.credential
+
+import android.app.Activity
+import android.content.Intent
+import android.content.pm.Signature
+import android.content.pm.SigningInfo
+import android.os.Bundle
+import android.os.CancellationSignal
+import android.os.OutcomeReceiver
+import android.service.credentials.CredentialProviderService.EXTRA_GET_CREDENTIAL_EXCEPTION
+import android.service.credentials.CredentialProviderService.EXTRA_GET_CREDENTIAL_REQUEST
+import android.view.WindowManager
+import androidx.credentials.CreateCredentialRequest
+import androidx.credentials.CreateCredentialResponse
+import androidx.credentials.CreatePublicKeyCredentialRequest
+import androidx.credentials.CreatePublicKeyCredentialResponse
+import androidx.credentials.CredentialManager
+import androidx.credentials.GetCredentialRequest
+import androidx.credentials.GetCredentialResponse
+import androidx.credentials.GetPublicKeyCredentialOption
+import androidx.credentials.PublicKeyCredential
+import androidx.credentials.exceptions.NoCredentialException
+import androidx.credentials.exceptions.domerrors.InvalidStateError
+import androidx.credentials.exceptions.domerrors.NotAllowedError
+import androidx.credentials.exceptions.domerrors.NotSupportedError
+import androidx.credentials.exceptions.publickeycredential.CreatePublicKeyCredentialDomException
+import androidx.credentials.exceptions.publickeycredential.GetPublicKeyCredentialDomException
+import androidx.credentials.provider.BeginCreateCredentialResponse
+import androidx.credentials.provider.BeginCreatePublicKeyCredentialRequest
+import androidx.credentials.provider.BeginGetCredentialRequest
+import androidx.credentials.provider.BeginGetCredentialResponse
+import androidx.credentials.provider.BeginGetPublicKeyCredentialOption
+import androidx.credentials.provider.CallingAppInfo
+import androidx.credentials.provider.PendingIntentHandler
+import androidx.credentials.provider.ProviderClearCredentialStateRequest
+import androidx.credentials.provider.PublicKeyCredentialEntry
+import com.dev.fido.bridge.authenticator.proxy.CredentialManagerProxy
+import com.dev.fido.bridge.client.ctap.ClientWebAuthnAssembler
+import com.dev.fido.bridge.client.provider.BridgeCredentialProviderService
+import com.dev.fido.bridge.client.provider.PrivilegedAllowlist
+import com.dev.fido.bridge.client.ui.ClientQrPromptActivity
+import com.dev.fido.bridge.core.ctap.codec.CtapCodec
+import com.dev.fido.bridge.core.ctap.codec.CtapCodecException
+import com.dev.fido.bridge.core.ctap.model.Ctap2Request
+import com.dev.fido.bridge.core.ctap.model.Ctap2Response
+import com.dev.fido.bridge.core.ctap.model.CtapStatus
+import com.dev.fido.bridge.core.security.CryptoUtils
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.yield
+import org.json.JSONObject
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.Robolectric
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows
+import java.lang.reflect.Proxy
+import java.util.concurrent.atomic.AtomicInteger
+import kotlin.coroutines.Continuation
+import kotlin.coroutines.intrinsics.startCoroutineUninterceptedOrReturn
+
+@RunWith(RobolectricTestRunner::class)
+class CredentialDelegationContractTest {
+
+    private val app get() = RuntimeEnvironment.getApplication()
+    private val sampleHash = ByteArray(32) { (it + 0x11).toByte() }
+
+    /**
+     * Build a dynamic CredentialManager stub that suspends via yield() before executing test blocks
+     * so checked Jetpack exceptions resume the caller continuation directly without Proxy wrapping.
+     */
+    private fun fakeCredentialManager(
+        onGet: suspend (GetCredentialRequest) -> GetCredentialResponse = {
+            throw UnsupportedOperationException("Unexpected getCredential")
+        },
+        onCreate: suspend (CreateCredentialRequest) -> CreateCredentialResponse = {
+            throw UnsupportedOperationException("Unexpected createCredential")
+        }
+    ): CredentialManager {
+        lateinit var instance: CredentialManager
+        instance = Proxy.newProxyInstance(
+            CredentialManager::class.java.classLoader,
+            arrayOf(CredentialManager::class.java)
+        ) { _, method, args ->
+            @Suppress("UNCHECKED_CAST")
+            when (method.name) {
+                "getCredential" -> {
+                    val req = args[1] as GetCredentialRequest
+                    val cont = args[2] as Continuation<Any?>
+                    val block: suspend () -> Any? = {
+                        yield()
+                        onGet(req)
+                    }
+                    block.startCoroutineUninterceptedOrReturn(cont)
+                }
+                "createCredential" -> {
+                    val req = args[1] as CreateCredentialRequest
+                    val cont = args[2] as Continuation<Any?>
+                    val block: suspend () -> Any? = {
+                        yield()
+                        onCreate(req)
+                    }
+                    block.startCoroutineUninterceptedOrReturn(cont)
+                }
+                "toString" -> "FakeCredentialManager"
+                "hashCode" -> 0
+                "equals" -> args?.firstOrNull() === instance
+                else -> throw UnsupportedOperationException("Unexpected CredentialManager call: ${method.name}")
+            }
+        } as CredentialManager
+        return instance
+    }
+
+    /**
+     * Construct a provider request Intent via Android 14 framework types so Jetpack PendingIntentHandler
+     * materializes a real CallingAppInfo with populated origin and SigningInfo without reflection.
+     */
+    private fun buildProviderGetIntent(
+        packageName: String,
+        certBytes: ByteArray?,
+        origin: String?,
+        requestJson: String = """{"rpId":"example.com","challenge":"AAAA"}""",
+        clientDataHash: ByteArray? = sampleHash
+    ): Intent {
+        val signingInfo = SigningInfo()
+        if (certBytes != null) {
+            Shadows.shadowOf(signingInfo).setSignatures(arrayOf(Signature(certBytes)))
+        }
+        val jetpackOpt = GetPublicKeyCredentialOption(
+            requestJson = requestJson,
+            clientDataHash = clientDataHash
+        )
+        val fwOpt = android.credentials.CredentialOption.Builder(
+            jetpackOpt.type,
+            jetpackOpt.requestData,
+            jetpackOpt.candidateQueryData
+        ).setIsSystemProviderRequired(jetpackOpt.isSystemProviderRequired).build()
+        val fwReq = android.service.credentials.GetCredentialRequest(
+            android.service.credentials.CallingAppInfo(packageName, signingInfo, origin),
+            listOf(fwOpt)
+        )
+        return Intent(BridgeCredentialProviderService.ACTION_CLIENT_GET_PASSKEY)
+            .setPackage(app.packageName)
+            .putExtra(EXTRA_GET_CREDENTIAL_REQUEST, fwReq)
+    }
+
+    private fun <R, E : Throwable> captureOutcome(block: (OutcomeReceiver<R, E>) -> Unit): Result<R> {
+        var captured: Result<R>? = null
+        val receiver = object : OutcomeReceiver<R, E> {
+            override fun onResult(result: R) {
+                captured = Result.success(result)
+            }
+
+            override fun onError(error: E) {
+                captured = Result.failure(error)
+            }
+        }
+        block(receiver)
+        return checkNotNull(captured) { "OutcomeReceiver was not invoked" }
+    }
+
+    @Test
+    fun credentialManagerProxy_enforcesPrivilegedOriginRawClientDataHashAndSilentPreFlight() = runTest {
+        val getCalls = AtomicInteger(0)
+        val rpIdHash = CryptoUtils.sha256("login.example.com".toByteArray(Charsets.UTF_8))
+        val credId = byteArrayOf(0x01, 0x02, 0x03, 0x04)
+        val credIdB64 = CryptoUtils.encodeBase64UrlNoPadding(credId)
+
+        val cm = fakeCredentialManager(
+            onGet = { req ->
+                getCalls.incrementAndGet()
+                assertEquals("https://login.example.com", req.origin)
+                val opt = req.credentialOptions.single() as GetPublicKeyCredentialOption
+                assertArrayEquals(sampleHash, opt.clientDataHash)
+                assertEquals("login.example.com", JSONObject(opt.requestJson).getString("rpId"))
+
+                val authData = rpIdHash + byteArrayOf(0x05, 0, 0, 0, 1)
+                val respJson = JSONObject()
+                    .put("id", credIdB64)
+                    .put("rawId", credIdB64)
+                    .put(
+                        "response",
+                        JSONObject()
+                            .put("authenticatorData", CryptoUtils.encodeBase64UrlNoPadding(authData))
+                            .put("signature", CryptoUtils.encodeBase64UrlNoPadding(byteArrayOf(0x30, 0x02, 1, 2)))
+                    ).toString()
+                GetCredentialResponse(PublicKeyCredential(respJson))
+            },
+            onCreate = { req ->
+                val createReq = req as CreatePublicKeyCredentialRequest
+                assertEquals("https://login.example.com", createReq.origin)
+                assertArrayEquals(sampleHash, createReq.clientDataHash)
+                assertFalse(createReq.preferImmediatelyAvailableCredentials)
+
+                val coseKey = CtapCodec.SimpleCbor.write(
+                    mapOf(1L to 2L, 3L to -7L, -1L to 1L, -2L to ByteArray(32), -3L to ByteArray(32))
+                )
+                val authData = rpIdHash + byteArrayOf(0x45, 0, 0, 0, 1) + ByteArray(16) +
+                    byteArrayOf(0x00, credId.size.toByte()) + credId + coseKey
+                val attObj = CtapCodec.SimpleCbor.write(
+                    mapOf("fmt" to "none", "authData" to authData, "attStmt" to emptyMap<String, Any>())
+                )
+                val regJson = JSONObject().put(
+                    "response",
+                    JSONObject().put("attestationObject", CryptoUtils.encodeBase64UrlNoPadding(attObj))
+                ).toString()
+                CreatePublicKeyCredentialResponse(regJson)
+            }
+        )
+
+        val proxy = CredentialManagerProxy(app, cm)
+        assertTrue(proxy.handleCtapRequest(Ctap2Request.GetInfo) is Ctap2Response.GetInfoResponse)
+        assertEquals(Ctap2Response.SelectionResponse, proxy.handleCtapRequest(Ctap2Request.Selection))
+
+        // Intercept up=false silent pre-flight probes without invoking Android CredentialManager UI
+        val silentProbe = Ctap2Request.GetAssertion(
+            rpId = "login.example.com",
+            clientDataHash = sampleHash,
+            userVerification = "required",
+            userPresence = false
+        )
+        assertEquals(
+            Ctap2Response.ErrorResponse(CtapStatus.ERR_NO_CREDENTIALS),
+            proxy.handleCtapRequest(silentProbe)
+        )
+        assertEquals(0, getCalls.get())
+
+        val interactiveGet = silentProbe.copy(userPresence = true)
+        val getResp = proxy.handleCtapRequest(interactiveGet) as Ctap2Response.GetAssertionResponse
+        assertEquals(1, getCalls.get())
+        assertArrayEquals(credId, getResp.credentialId)
+
+        val makeReq = Ctap2Request.MakeCredential(
+            clientDataHash = sampleHash,
+            rpId = "login.example.com",
+            rpName = "Example",
+            userId = byteArrayOf(9, 9),
+            userName = "alice",
+            userDisplayName = "Alice",
+            pubKeyCredParams = listOf(mapOf("type" to "public-key", "alg" to -7L))
+        )
+        val makeResp = proxy.handleCtapRequest(makeReq) as Ctap2Response.MakeCredentialResponse
+        assertEquals("none", makeResp.fmt)
+    }
+
+    @Test
+    fun credentialManagerProxy_mapsDomAndSecurityExceptionsAndPropagatesCancellation() = runTest {
+        val getReq = Ctap2Request.GetAssertion(
+            rpId = "example.com",
+            clientDataHash = sampleHash,
+            userVerification = "required"
+        )
+        val makeReq = Ctap2Request.MakeCredential(
+            clientDataHash = sampleHash,
+            rpId = "example.com",
+            rpName = "Example",
+            userId = byteArrayOf(1),
+            userName = "u",
+            userDisplayName = "U",
+            pubKeyCredParams = listOf(mapOf("type" to "public-key", "alg" to -7L))
+        )
+
+        suspend fun statusOnGet(error: Throwable): Byte {
+            val proxy = CredentialManagerProxy(app, fakeCredentialManager(onGet = { throw error }))
+            return (proxy.handleCtapRequest(getReq) as Ctap2Response.ErrorResponse).errorCode
+        }
+
+        suspend fun statusOnCreate(error: Throwable): Byte {
+            val proxy = CredentialManagerProxy(app, fakeCredentialManager(onCreate = { throw error }))
+            return (proxy.handleCtapRequest(makeReq) as Ctap2Response.ErrorResponse).errorCode
+        }
+
+        assertEquals(CtapStatus.ERR_NO_CREDENTIALS, statusOnGet(NoCredentialException("none")))
+        assertEquals(
+            CtapStatus.ERR_CREDENTIAL_EXCLUDED,
+            statusOnCreate(CreatePublicKeyCredentialDomException(InvalidStateError(), "excluded"))
+        )
+        // Restrict 0x19 ERR_CREDENTIAL_EXCLUDED strictly to MakeCredential per CTAP 2.3 §6.1-6.2
+        assertEquals(
+            CtapStatus.ERR_OPERATION_DENIED,
+            statusOnGet(GetPublicKeyCredentialDomException(InvalidStateError(), "invalid state"))
+        )
+        assertEquals(
+            CtapStatus.ERR_UNSUPPORTED_ALGORITHM,
+            statusOnCreate(CreatePublicKeyCredentialDomException(NotSupportedError(), "alg"))
+        )
+        assertEquals(
+            CtapStatus.ERR_UNSUPPORTED_ALGORITHM,
+            statusOnGet(GetPublicKeyCredentialDomException(NotSupportedError(), "alg"))
+        )
+        assertEquals(
+            CtapStatus.ERR_OPERATION_DENIED,
+            statusOnGet(GetPublicKeyCredentialDomException(NotAllowedError(), "denied"))
+        )
+        assertEquals(CtapStatus.ERR_OPERATION_DENIED, statusOnGet(SecurityException("setOrigin denied")))
+
+        // Preserve structured concurrency by rethrowing CancellationException instead of emitting spurious CTAP error frames
+        val cancellingProxy = CredentialManagerProxy(
+            app,
+            fakeCredentialManager(onGet = { throw CancellationException("session cancelled") })
+        )
+        var cancelled = false
+        try {
+            cancellingProxy.handleCtapRequest(getReq)
+        } catch (_: CancellationException) {
+            cancelled = true
+        }
+        assertTrue(cancelled)
+    }
+
+    @Test
+    fun providerService_blocksSamePackageSelfLoopAndLocksMutablePendingIntentPackage() {
+        val service = Robolectric.buildService(BridgeCredentialProviderService::class.java).create().get()
+        val getOption = BeginGetPublicKeyCredentialOption(
+            Bundle(),
+            "opt-id",
+            """{"rpId":"login.example.com","challenge":"AAAA"}"""
+        )
+
+        // Block self-looping when local Authenticator mode calls CredentialManager on the same phone
+        val selfCaller = CallingAppInfo(app.packageName, SigningInfo())
+        val selfGetResp = captureOutcome<BeginGetCredentialResponse, androidx.credentials.exceptions.GetCredentialException> {
+            service.onBeginGetCredentialRequest(BeginGetCredentialRequest(listOf(getOption), selfCaller), CancellationSignal(), it)
+        }.getOrThrow()
+        assertTrue(selfGetResp.credentialEntries.isEmpty())
+
+        val selfCreateResp = captureOutcome<BeginCreateCredentialResponse, androidx.credentials.exceptions.CreateCredentialException> {
+            service.onBeginCreateCredentialRequest(
+                BeginCreatePublicKeyCredentialRequest(
+                    """{"rp":{"id":"login.example.com"},"challenge":"AAAA"}""",
+                    selfCaller,
+                    Bundle()
+                ),
+                CancellationSignal(),
+                it
+            )
+        }.getOrThrow()
+        assertTrue(selfCreateResp.createEntries.isEmpty())
+
+        // Populate entries for external callers with explicit package locking on FLAG_MUTABLE PendingIntents
+        val externalCaller = CallingAppInfo("com.android.chrome", SigningInfo())
+        val extGetResp = captureOutcome<BeginGetCredentialResponse, androidx.credentials.exceptions.GetCredentialException> {
+            service.onBeginGetCredentialRequest(BeginGetCredentialRequest(listOf(getOption), externalCaller), CancellationSignal(), it)
+        }.getOrThrow()
+        val getEntry = extGetResp.credentialEntries.single() as PublicKeyCredentialEntry
+        assertEquals("Scan QR code", getEntry.username)
+        assertEquals("login.example.com", getEntry.displayName)
+        val getPendingShadow = Shadows.shadowOf(getEntry.pendingIntent)
+        assertEquals(app.packageName, getPendingShadow.savedIntent.`package`)
+        assertEquals(BridgeCredentialProviderService.ACTION_CLIENT_GET_PASSKEY, getPendingShadow.savedIntent.action)
+
+        val extCreateResp = captureOutcome<BeginCreateCredentialResponse, androidx.credentials.exceptions.CreateCredentialException> {
+            service.onBeginCreateCredentialRequest(
+                BeginCreatePublicKeyCredentialRequest(
+                    """{"rp":{"id":"login.example.com"},"challenge":"AAAA"}""",
+                    externalCaller,
+                    Bundle()
+                ),
+                CancellationSignal(),
+                it
+            )
+        }.getOrThrow()
+        val createEntry = extCreateResp.createEntries.single()
+        assertEquals("Scan QR code", createEntry.accountName)
+        val createPendingShadow = Shadows.shadowOf(createEntry.pendingIntent)
+        assertEquals(app.packageName, createPendingShadow.savedIntent.`package`)
+        assertEquals(BridgeCredentialProviderService.ACTION_CLIENT_CREATE_PASSKEY, createPendingShadow.savedIntent.action)
+
+        val clearOutcome = captureOutcome<Void?, androidx.credentials.exceptions.ClearCredentialException> {
+            service.onClearCredentialStateRequest(ProviderClearCredentialStateRequest(externalCaller), CancellationSignal(), it)
+        }
+        assertTrue(clearOutcome.isSuccess)
+    }
+
+    @Test
+    fun privilegedAllowlistAndPromptActivity_permitRorRejectUntrustedCallersAndPopulateCancellation() = runTest {
+        val testCert = ByteArray(64) { (it + 0x31).toByte() }
+
+        // Reject untrusted browser against the real bundled assets/privileged_apps.json
+        val untrustedIntent = buildProviderGetIntent(
+            packageName = "com.untrusted.browser",
+            certBytes = testCert,
+            origin = "https://example.com"
+        )
+        val untrustedCaller = PendingIntentHandler.retrieveProviderGetCredentialRequest(untrustedIntent)!!.callingAppInfo
+        assertThrows(SecurityException::class.java) {
+            kotlinx.coroutines.runBlocking {
+                PrivilegedAllowlist.authorizeAndPrepare(app, untrustedCaller, sampleHash) { origin, hash, pkg ->
+                    ClientWebAuthnAssembler.prepareGetAssertion("""{"rpId":"example.com","challenge":"AAAA"}""", origin, hash, pkg)
+                }
+            }
+        }
+
+        // Verify client assembler accepts cross-origin Related Origin Requests (origin host != rpId) and forwards rawClientDataHash verbatim
+        val preparedRor = ClientWebAuthnAssembler.prepareGetAssertion(
+            requestJson = """{"rpId":"auth.brand.example","challenge":"AAAA"}""",
+            origin = "https://portal.brand-group.example",
+            providedClientDataHash = sampleHash,
+            packageName = null
+        )
+        val rorReq = preparedRor.ctapRequest as Ctap2Request.GetAssertion
+        assertEquals("auth.brand.example", rorReq.rpId)
+        assertArrayEquals(sampleHash, rorReq.clientDataHash)
+        assertEquals("{}", String(preparedRor.clientDataJsonBytes, Charsets.UTF_8))
+
+        // Reject native app caller with missing active APK signers
+        val unsignedNativeCaller = CallingAppInfo("com.native.unsigned", SigningInfo())
+        assertThrows(SecurityException::class.java) {
+            kotlinx.coroutines.runBlocking {
+                PrivilegedAllowlist.authorizeAndPrepare(app, unsignedNativeCaller, sampleHash) { origin, hash, pkg ->
+                    ClientWebAuthnAssembler.prepareGetAssertion("""{"rpId":"example.com","challenge":"AAAA"}""", origin, hash, pkg)
+                }
+            }
+        }
+
+        // Strip rawClientDataHash for non-privileged native callers, synthesize android:apk-key-hash origin, and block malformed rpId pre-network
+        val signedNativeIntent = buildProviderGetIntent(
+            packageName = "com.native.app",
+            certBytes = testCert,
+            origin = null
+        )
+        val signedNativeCaller = PendingIntentHandler.retrieveProviderGetCredentialRequest(signedNativeIntent)!!.callingAppInfo
+        var nativeOrigin: String? = null
+        var nativeForwardedHash: ByteArray? = sampleHash
+        var nativePkg: String? = null
+        val expectedApkOrigin = "android:apk-key-hash:${CryptoUtils.encodeBase64UrlNoPadding(CryptoUtils.sha256(testCert))}"
+        assertThrows(CtapCodecException::class.java) {
+            kotlinx.coroutines.runBlocking {
+                PrivilegedAllowlist.authorizeAndPrepare(app, signedNativeCaller, sampleHash) { origin, hash, pkg ->
+                    nativeOrigin = origin
+                    nativeForwardedHash = hash
+                    nativePkg = pkg
+                    ClientWebAuthnAssembler.prepareGetAssertion("""{"rpId":"evil.com/path","challenge":"AAAA"}""", origin, hash, pkg)
+                }
+            }
+        }
+        assertEquals(expectedApkOrigin, nativeOrigin)
+        assertNull(nativeForwardedHash)
+        assertEquals("com.native.app", nativePkg)
+
+        // Verify ClientQrPromptActivity sets FLAG_SECURE and populates PendingIntentHandler cancellation exception on user back press
+        val controller = Robolectric.buildActivity(ClientQrPromptActivity::class.java, untrustedIntent).create()
+        val activity = controller.get()
+        assertTrue((activity.window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE) != 0)
+        activity.onBackPressedDispatcher.onBackPressed()
+        assertTrue(activity.isFinishing)
+
+        val shadowActivity = Shadows.shadowOf(activity)
+        assertEquals(Activity.RESULT_OK, shadowActivity.resultCode)
+        val cancelException = shadowActivity.resultIntent.getParcelableExtra(
+            EXTRA_GET_CREDENTIAL_EXCEPTION,
+            android.credentials.GetCredentialException::class.java
+        )
+        assertNotNull(cancelException)
+        assertEquals("User dismissed QR code prompt", cancelException?.message)
+        controller.destroy()
+    }
+}

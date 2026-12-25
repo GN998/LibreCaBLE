@@ -19,8 +19,10 @@ import com.dev.fido.bridge.core.ctap.model.Ctap2Response
 import com.dev.fido.bridge.core.ctap.model.CtapStatus
 import kotlinx.coroutines.CancellationException
 
-class CredentialManagerProxy(private val context: Context) {
-    private val credentialManager = CredentialManager.create(context)
+class CredentialManagerProxy(
+    private val context: Context,
+    private val credentialManager: CredentialManager = CredentialManager.create(context)
+) {
 
     suspend fun handleCtapRequest(request: Ctap2Request): Ctap2Response {
         return when (request) {
