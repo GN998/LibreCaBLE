@@ -41,13 +41,22 @@ jobs:
           # Cache Gradle dependencies and wrapper distribution via official setup-java without third-party Actions
           cache: 'gradle'
 
-      - name: Verify Compilation, R8 Minification & Lint
+      - name: Cache Robolectric Sandbox
+        uses: actions/cache@v5
+        with:
+          # Persist Robolectric runtime sandbox JARs in ~/.m2 since setup-java Gradle caching only covers ~/.gradle
+          path: ~/.m2/repository/org/robolectric
+          key: ${{ runner.os }}-robolectric-${{ hashFiles('app/src/test/resources/robolectric.properties') }}-${{ hashFiles('app/build.gradle.kts') }}
+          restore-keys: |
+            ${{ runner.os }}-robolectric-${{ hashFiles('app/src/test/resources/robolectric.properties') }}-
+
+      - name: Verify Unit Tests, R8 Minification & Lint
         env:
           # Pin default tunnel ID without accessing release secrets or formal keystore
           CUSTOM_TUNNEL_ID: '0'
         run: |
-          # Validate release compilation, R8 rules, and fatal lint via the committed Gradle Wrapper JAR without packaging an APK
+          # Validate local unit tests, R8 rules, and fatal lint in one Gradle run without packaging an APK
           java -Xmx64m -Xms64m -Dorg.gradle.appname=gradle \
             -classpath gradle/wrapper/gradle-wrapper.jar \
             org.gradle.wrapper.GradleWrapperMain \
-            :app:minifyReleaseWithR8 :app:lintVitalRelease --stacktrace --no-daemon
+            :app:testDebugUnitTest :app:minifyReleaseWithR8 :app:lintVitalRelease --stacktrace --no-daemon

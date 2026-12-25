@@ -38,6 +38,15 @@ jobs:
           # Cache Gradle dependencies and wrapper distribution via official setup-java without third-party Actions
           cache: 'gradle'
 
+      - name: Cache Robolectric Sandbox
+        uses: actions/cache@v5
+        with:
+          # Persist Robolectric runtime sandbox JARs in ~/.m2 since setup-java Gradle caching only covers ~/.gradle
+          path: ~/.m2/repository/org/robolectric
+          key: ${{ runner.os }}-robolectric-${{ hashFiles('app/src/test/resources/robolectric.properties') }}-${{ hashFiles('app/build.gradle.kts') }}
+          restore-keys: |
+            ${{ runner.os }}-robolectric-${{ hashFiles('app/src/test/resources/robolectric.properties') }}-
+
       - name: Decode Debug Keystore
         env:
           DEBUG_KEYSTORE_BASE64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
@@ -57,16 +66,16 @@ jobs:
           # Export ANDROID_USER_HOME at top lookup precedence to override runner XDG_CONFIG_HOME paths
           echo "ANDROID_USER_HOME=$DEBUG_KS_DIR" >> "$GITHUB_ENV"
 
-      - name: Build Debug APK
+      - name: Test & Build Debug APK
         env:
           # Force default Google tunnel domain (0) and default Android debug keystore without touching release secrets
           CUSTOM_TUNNEL_ID: '0'
         run: |
-          # Launch the committed Gradle Wrapper JAR directly via JDK 21 since root wrapper scripts are omitted
+          # Run local unit tests and assemble the debug APK in one Gradle invocation via JDK 21
           java -Xmx64m -Xms64m -Dorg.gradle.appname=gradle \
             -classpath gradle/wrapper/gradle-wrapper.jar \
             org.gradle.wrapper.GradleWrapperMain \
-            assembleDebug --stacktrace --no-daemon
+            :app:testDebugUnitTest assembleDebug --stacktrace --no-daemon
           mv app/build/outputs/apk/debug/app-debug.apk "app/build/outputs/apk/debug/librecable-debug-${SHORT_SHA}.apk"
 
       - name: Upload Debug APK

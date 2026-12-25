@@ -95,6 +95,11 @@ android {
         // Disable viewBinding as UI is constructed programmatically, reducing build overhead
         buildConfig = true
     }
+
+    testOptions {
+        // Expose AndroidManifest.xml and assets to Robolectric so BridgeApplication.onCreate() runs automatically
+        unitTests.isIncludeAndroidResources = true
+    }
 }
 
 dependencies {
@@ -113,6 +118,10 @@ dependencies {
 
     // Matrix-only QR code generator for CTAP 2.3 client hybrid flow
     implementation("com.google.zxing:core:3.5.4")
+
+    testImplementation("junit:junit:4.13.2")
+    testImplementation("org.robolectric:robolectric:4.14.1")
+    testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.11.0")
 }
 
 // Stage root LICENSE and THIRD_PARTY_NOTICES.md into APK META-INF/librecable/ from a single source of truth
