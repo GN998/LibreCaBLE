@@ -63,7 +63,6 @@ A lightweight, standalone FIDO2 hybrid transport (CTAP 2.3 §11.5 / PXP v1.0, hi
 | `Selection` (`0x0B`) | ✅ | — | `authenticatorSelection` (satisfied by QR scan) |
 | `credProps` Extension | — | ✅ | Client-only WebAuthn extension (reports `rk`) |
 | State-Assisted (`NKpsk0`) & NFC PXP | ❌ | ❌ | No persistent `linking information` or NFC APDU (`SELECT` / `PUT DATA`) invocation; `update` (`0x02`) validated & ignored |
-| Digital Credentials (`0x03` / `dc`) | ❌ | ❌ | Post-handshake Key 3 advertises `["ctap"]` only; JSON-based messages (`0x03`) rejected |
 | Large Blobs (`largeBlob` / `0x0C`) | ❌ | ❌ | No `largeBlob`, `largeBlobKey`, or `authenticatorLargeBlobs` |
 | Enterprise Attestation (`enterprise` / `ep`) | ❌ | ❌ | Requires vendor/MDM policy; Auth rejects `enterpriseAttestation` |
 
