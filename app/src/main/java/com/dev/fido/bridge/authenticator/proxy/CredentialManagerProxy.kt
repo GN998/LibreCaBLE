@@ -91,10 +91,7 @@ class CredentialManagerProxy(
 
             val responseJson = pubKeyResponse.registrationResponseJson
             Log.d("CredentialManagerProxy", "Raw registrationResponseJson: $responseJson")
-            CtapMapper.parseMakeCredentialResponseJson(
-                jsonResponseStr = responseJson,
-                prfInput = req.prf
-            )
+            CtapMapper.parseMakeCredentialResponseJson(responseJson)
         }
     }
 
