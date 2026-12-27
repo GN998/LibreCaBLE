@@ -115,14 +115,13 @@ object CtapMapper {
                 ?.takeIf { it.size == 32 }
             PrfValues(first = firstBytes, second = secondBytes)
         }
-        // Default enabled to true during registration if the provider returned PRF results without an explicit enabled boolean
-        val enabled = when {
-            prfObj.has("enabled") -> prfObj.optBoolean("enabled")
-            isRegistration && results != null -> true
-            else -> null
+        // Restrict "enabled" to registration per WebAuthn L3 §10.1.4 and omit disabled registration outputs
+        // so GMS Ctap2RegisterResponseConverter does not emit an empty {"prf":{}} rejected by Chromium.
+        return if (isRegistration) {
+            if (prfObj.optBoolean("enabled", results != null)) PrfExtensionOutput(enabled = true, results = results) else null
+        } else {
+            results?.let { PrfExtensionOutput(results = it) }
         }
-        if (enabled == null && results == null) return null
-        return PrfExtensionOutput(enabled = enabled, results = results)
     }
 
     /**
@@ -173,10 +172,7 @@ object CtapMapper {
         )
     }
 
-    fun parseMakeCredentialResponseJson(
-        jsonResponseStr: String,
-        prfInput: PrfExtensionInput? = null
-    ): Ctap2Response.MakeCredentialResponse {
+    fun parseMakeCredentialResponseJson(jsonResponseStr: String): Ctap2Response.MakeCredentialResponse {
         val rootObj = JSONObject(jsonResponseStr)
         val responseObj = rootObj.getJSONObject("response")
         val attestationObjectBytes = CryptoUtils.decodeBase64Url(responseObj.getString("attestationObject"))
@@ -185,15 +181,11 @@ object CtapMapper {
         val map = CtapCodec.SimpleCbor.read(attestationObjectBytes, strict = false) as? Map<*, *>
             ?: throw CtapCodecException(CtapStatus.ERR_INVALID_CBOR, "attestationObject must be a CBOR map")
 
-        // Omit unsignedExtensionOutputs["prf"] when the underlying provider does not return PRF output
-        // so GMS Ctap2RegisterResponseConverter does not serialize enabled=false as an invalid empty {"prf":{}} object that crashes Chromium Mojo parsing.
-        val prfOutput = parsePrfOutputFromClientExtensionResults(rootObj, isRegistration = true)
-
         return Ctap2Response.MakeCredentialResponse(
             fmt = map.requireField("fmt", "attestationObject.fmt"),
             authData = map.requireField("authData", "attestationObject.authData"),
             attStmt = map.requireField("attStmt", "attestationObject.attStmt"),
-            prf = prfOutput
+            prf = parsePrfOutputFromClientExtensionResults(rootObj, isRegistration = true)
         )
     }
 }
