@@ -1,9 +1,13 @@
 package com.dev.fido.bridge.ctap
 
 import com.dev.fido.bridge.authenticator.proxy.CtapMapper
+import com.dev.fido.bridge.authenticator.qr.HybridQrParser
+import com.dev.fido.bridge.authenticator.transport.noise.NoiseSession
 import com.dev.fido.bridge.client.ctap.ClientCtapCodec
 import com.dev.fido.bridge.client.ctap.ClientWebAuthnAssembler
 import com.dev.fido.bridge.client.ctap.WebAuthnDomException
+import com.dev.fido.bridge.client.qr.HybridQrGenerator
+import com.dev.fido.bridge.client.transport.noise.ClientNoiseSession
 import com.dev.fido.bridge.core.ctap.AuthenticatorInfo
 import com.dev.fido.bridge.core.ctap.codec.CtapCodec
 import com.dev.fido.bridge.core.ctap.codec.CtapCodecException
@@ -12,11 +16,17 @@ import com.dev.fido.bridge.core.ctap.model.Ctap2Response
 import com.dev.fido.bridge.core.ctap.model.CtapStatus
 import com.dev.fido.bridge.core.ctap.model.PrfExtensionInput
 import com.dev.fido.bridge.core.security.CryptoUtils
+import com.dev.fido.bridge.core.security.DomainDerivation
+import com.dev.fido.bridge.core.transport.noise.CryptoHelper
+import com.dev.fido.bridge.core.transport.noise.NoiseCrypter
+import java.security.GeneralSecurityException
+import javax.crypto.Cipher
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
@@ -105,7 +115,7 @@ class CtapWebAuthnPassthroughTest {
             put("clientExtensionResults", JSONObject().put("prf", JSONObject().put("enabled", true)))
         }.toString()
 
-        val authResp = CtapMapper.parseMakeCredentialResponseJson(providerRespJson, authDecoded.prf)
+        val authResp = CtapMapper.parseMakeCredentialResponseJson(providerRespJson)
         val wireResp = CtapCodec.encodeResponse(authResp)
         val clientDecoded = ClientCtapCodec.decodeResponse(0x01, wireResp, negotiated) as Ctap2Response.MakeCredentialResponse
 
@@ -378,6 +388,235 @@ class CtapWebAuthnPassthroughTest {
         )
         assertThrows(CtapCodecException::class.java) {
             ClientCtapCodec.decodeResponse(0x01, oversizedMcResp, negotiatedGa)
+        }
+    }
+
+    @Test
+    fun prfPhaseIsolation_omitsDisabledRegistrationAndStripsAssertionEnabledLeak() {
+        val rpIdHash = CryptoUtils.sha256("example.com".toByteArray(Charsets.UTF_8))
+        val credId = ByteArray(16) { (it + 1).toByte() }
+        val credIdB64 = CryptoUtils.encodeBase64UrlNoPadding(credId)
+        val coseKeyBytes = CtapCodec.SimpleCbor.write(
+            mapOf(1L to 1L, 3L to -8L, -1L to 6L, -2L to ByteArray(32) { 2 })
+        )
+        val mcAuthData = rpIdHash + byteArrayOf(0x45, 0, 0, 0, 1) + ByteArray(16) +
+            byteArrayOf(0x00, credId.size.toByte()) + credId + coseKeyBytes
+        val attObjB64 = CryptoUtils.encodeBase64UrlNoPadding(
+            CtapCodec.SimpleCbor.write(
+                mapOf("fmt" to "none", "authData" to mcAuthData, "attStmt" to emptyMap<String, Any>())
+            )
+        )
+        val negotiatedMc = ClientCtapCodec.NegotiatedCommand(
+            payload = byteArrayOf(0x01),
+            expectedRpIdHash = rpIdHash,
+            requireUp = true,
+            requireUv = true
+        )
+
+        // Omit CTAP2 Key 6 when provider returns enabled=false without results to avoid GMS/Chromium empty {"prf":{}} rejection
+        val disabledMcProviderJson = JSONObject().apply {
+            put("response", JSONObject().put("attestationObject", attObjB64))
+            put("clientExtensionResults", JSONObject().put("prf", JSONObject().put("enabled", false)))
+        }.toString()
+        val disabledMcResp = CtapMapper.parseMakeCredentialResponseJson(disabledMcProviderJson)
+        assertNull(disabledMcResp.prf)
+
+        val disabledMcWire = CtapCodec.encodeResponse(disabledMcResp)
+        val disabledMcWireMap = CtapCodec.SimpleCbor.read(
+            disabledMcWire.copyOfRange(1, disabledMcWire.size)
+        ) as Map<*, *>
+        assertFalse(disabledMcWireMap.containsKey(6L))
+
+        val clientMcDecoded = ClientCtapCodec.decodeResponse(0x01, disabledMcWire, negotiatedMc)
+            as Ctap2Response.MakeCredentialResponse
+        val clientMcPrf = JSONObject(
+            ClientWebAuthnAssembler.buildMakeCredentialResponseJson(
+                response = clientMcDecoded,
+                clientDataJsonBytes = "{}".toByteArray(Charsets.UTF_8),
+                prfRequested = true
+            )
+        ).getJSONObject("clientExtensionResults").getJSONObject("prf")
+        assertFalse(clientMcPrf.getBoolean("enabled"))
+        assertFalse(clientMcPrf.has("results"))
+
+        // Infer enabled=true during registration when provider returns 32-byte PRF results without an explicit boolean
+        val prfFirst = ByteArray(32) { 0x33 }
+        val prfFirstB64 = CryptoUtils.encodeBase64UrlNoPadding(prfFirst)
+        val inferredMcJson = JSONObject().apply {
+            put("response", JSONObject().put("attestationObject", attObjB64))
+            put("clientExtensionResults", JSONObject().put(
+                "prf",
+                JSONObject().put("results", JSONObject().put("first", prfFirstB64))
+            ))
+        }.toString()
+        val inferredMcResp = CtapMapper.parseMakeCredentialResponseJson(inferredMcJson)
+        assertEquals(true, inferredMcResp.prf?.enabled)
+        assertArrayEquals(prfFirst, inferredMcResp.prf?.results?.first)
+
+        // Strip leaked "enabled" booleans from GetAssertion outputs per WebAuthn L3 §10.1.4
+        val gaResponseObj = JSONObject()
+            .put("authenticatorData", CryptoUtils.encodeBase64UrlNoPadding(rpIdHash + byteArrayOf(0x05, 0, 0, 0, 2)))
+            .put("signature", CryptoUtils.encodeBase64UrlNoPadding(byteArrayOf(1, 2)))
+        val leakedTrueGaJson = JSONObject().apply {
+            put("id", credIdB64)
+            put("rawId", credIdB64)
+            put("response", gaResponseObj)
+            put("clientExtensionResults", JSONObject().put(
+                "prf",
+                JSONObject()
+                    .put("enabled", true)
+                    .put("results", JSONObject().put("first", prfFirstB64))
+            ))
+        }.toString()
+        val leakedTrueGaResp = CtapMapper.parseAssertionResponseJson(leakedTrueGaJson)
+        assertNull(leakedTrueGaResp.prf?.enabled)
+        assertArrayEquals(prfFirst, leakedTrueGaResp.prf?.results?.first)
+
+        val gaWire = CtapCodec.encodeResponse(leakedTrueGaResp)
+        val gaWireMap = CtapCodec.SimpleCbor.read(gaWire.copyOfRange(1, gaWire.size)) as Map<*, *>
+        val gaPrfMap = (gaWireMap[8L] as Map<*, *>)["prf"] as Map<*, *>
+        assertFalse(gaPrfMap.containsKey("enabled"))
+
+        // Omit CTAP2 Key 8 completely when provider returns enabled=false without results during GetAssertion
+        val leakedFalseGaJson = JSONObject().apply {
+            put("id", credIdB64)
+            put("rawId", credIdB64)
+            put("response", gaResponseObj)
+            put("clientExtensionResults", JSONObject().put("prf", JSONObject().put("enabled", false)))
+        }.toString()
+        val leakedFalseGaResp = CtapMapper.parseAssertionResponseJson(leakedFalseGaJson)
+        assertNull(leakedFalseGaResp.prf)
+
+        val emptyGaWire = CtapCodec.encodeResponse(leakedFalseGaResp)
+        val emptyGaWireMap = CtapCodec.SimpleCbor.read(emptyGaWire.copyOfRange(1, emptyGaWire.size)) as Map<*, *>
+        assertFalse(emptyGaWireMap.containsKey(8L))
+
+        val negotiatedGa = ClientCtapCodec.NegotiatedCommand(
+            payload = byteArrayOf(0x02),
+            expectedRpIdHash = rpIdHash,
+            requireUp = true,
+            requireUv = true
+        )
+        val clientGaDecoded = ClientCtapCodec.decodeResponse(0x02, emptyGaWire, negotiatedGa)
+            as Ctap2Response.GetAssertionResponse
+        val clientGaPrf = JSONObject(
+            ClientWebAuthnAssembler.buildGetAssertionResponseJson(
+                response = clientGaDecoded,
+                clientDataJsonBytes = "{}".toByteArray(Charsets.UTF_8),
+                prfRequested = true
+            )
+        ).getJSONObject("clientExtensionResults").getJSONObject("prf")
+        assertEquals(0, clientGaPrf.length())
+    }
+
+    @Test
+    fun pxpHybridProtocol_roundTripsQrEidSuffixDomainsNoiseAndArbitraryPadding() {
+        // Verify PXP v1.0 §5.1 & §5.3.1 17-digit QR URI round-trip and case-insensitive scheme parsing
+        val qrSession = HybridQrGenerator.generateQrSession(operationHint = "mc", supportBleL2cap = true)
+        val parsedQr = HybridQrParser.parse(qrSession.fidoUri.lowercase())
+        assertNotNull(parsedQr)
+        assertEquals("mc", parsedQr!!.operationHint)
+        assertEquals(setOf(0, 1), parsedQr.supportedTransports)
+        assertArrayEquals(qrSession.qrSecret, parsedQr.secret)
+
+        val decompressedPub = CryptoHelper.decompressECKey(parsedQr.publicKey)
+        assertArrayEquals(qrSession.uncompressedIdentityPublicKey, decompressedPub)
+
+        // Tolerate byte-string Key 5 unknown hints (fallback to "ga") and ignore unknown Key 6 transport IDs per PXP §5.3.1 & §6.1
+        val tolerantQrBytes = CtapCodec.SimpleCbor.write(
+            mapOf(
+                0L to parsedQr.publicKey,
+                1L to parsedQr.secret,
+                2L to 0L,
+                5L to "unknown_op".toByteArray(Charsets.UTF_8),
+                6L to listOf(1L, 99L)
+            )
+        )
+        val tolerantParsed = HybridQrParser.parse("FIDO:/" + HybridQrGenerator.encodeDigitPayload(tolerantQrBytes))!!
+        assertEquals("ga", tolerantParsed.operationHint)
+        assertEquals(setOf(1), tolerantParsed.supportedTransports)
+
+        val noCommonTransportBytes = CtapCodec.SimpleCbor.write(
+            mapOf(0L to parsedQr.publicKey, 1L to parsedQr.secret, 2L to 0L, 6L to listOf(99L))
+        )
+        assertNull(HybridQrParser.parse("FIDO:/" + HybridQrGenerator.encodeDigitPayload(noCommonTransportBytes)))
+
+        // Enforce PXP §6.1.1 assigned tunnel domains (0, 1), unallocated block (2..255), and hashed range (256..65535)
+        assertEquals("cable.ua5v.com", DomainDerivation.resolveDomainOrNull(0))
+        assertEquals("cable.auth.com", DomainDerivation.resolveDomainOrNull(1))
+        assertNull(DomainDerivation.resolveDomainOrNull(2))
+        assertNull(DomainDerivation.resolveDomainOrNull(255))
+        assertTrue(DomainDerivation.resolveDomainOrNull(256)!!.startsWith("cable."))
+        assertNull(DomainDerivation.resolveDomainOrNull(65536))
+
+        // Slice 20-byte EID before parsing extended advertising suffix {1: server_psm} and reject non-zero flags per PXP §5.4.1
+        val eidKey = CryptoHelper.hkdf(qrSession.qrSecret, ByteArray(0), byteArrayOf(1, 0, 0, 0), 64)
+        val routingId = byteArrayOf(0x0A, 0x0B, 0x0C)
+        val seed = CryptoHelper.generateSeed(routingId, domainId = 256)
+        val eid = CryptoHelper.generateEid(eidKey, seed)
+        val extendedAdvert = eid + CtapCodec.SimpleCbor.write(mapOf(1L to 0x0081L, 99L to "ignored"))
+
+        val decryptedAdvert = CryptoHelper.trialDecryptEid(eidKey, extendedAdvert)!!
+        assertArrayEquals(seed, decryptedAdvert.plaintext)
+        assertArrayEquals(routingId, decryptedAdvert.routingId)
+        assertEquals(256, decryptedAdvert.encodedTunnelServerDomain)
+        assertEquals(0x0081, decryptedAdvert.serverPsm)
+
+        val badFlagsEid = CryptoHelper.generateEid(eidKey, seed.copyOf().also { it[0] = 0x01 })
+        assertNull(CryptoHelper.trialDecryptEid(eidKey, badFlagsEid))
+
+        // Salt Noise KNpsk0 PSK strictly with the 16-byte decrypted advertPlaintext per CTAP 2.3 §11.5.1.2 / PXP §6.2
+        val psk = CryptoHelper.hkdf(qrSession.qrSecret, decryptedAdvert.plaintext, byteArrayOf(3, 0, 0, 0), 32)
+        val clientNoise = ClientNoiseSession(qrSession.identityPrivateKey, qrSession.uncompressedIdentityPublicKey)
+        val authNoise = NoiseSession(decompressedPub).apply { initializeHandshake(psk) }
+
+        val clientHello = clientNoise.startHandshakeAndBuildClientHello(psk)
+        assertEquals(81, clientHello.size)
+        val serverHello = authNoise.processClientHelloAndGenerateServerHello(clientHello)
+        assertEquals(81, serverHello.size)
+        clientNoise.processServerHello(serverHello)
+
+        // Enforce parameterless 0x04 GetInfo / 0x0B Selection commands and verify encrypted PXP frame round-trip
+        assertEquals(Ctap2Request.Selection, CtapCodec.decodeRequest(byteArrayOf(0x0B)))
+        assertEquals(
+            CtapStatus.ERR_INVALID_CBOR,
+            assertThrows(CtapCodecException::class.java) {
+                CtapCodec.decodeRequest(byteArrayOf(0x0B, 0xA0.toByte()))
+            }.statusCode
+        )
+        assertEquals(
+            CtapStatus.ERR_INVALID_CBOR,
+            assertThrows(CtapCodecException::class.java) {
+                CtapCodec.decodeRequest(byteArrayOf(0x04, 0xA0.toByte()))
+            }.statusCode
+        )
+
+        val encryptedCmd = clientNoise.encrypt(byteArrayOf(0x01, 0x0B))
+        assertArrayEquals(byteArrayOf(0x01, 0x0B), authNoise.decrypt(encryptedCmd))
+        val encryptedReply = authNoise.encrypt(
+            byteArrayOf(0x01) + CtapCodec.encodeResponse(Ctap2Response.SelectionResponse)
+        )
+        val decryptedReply = clientNoise.decrypt(encryptedReply)
+        assertEquals(
+            Ctap2Response.SelectionResponse,
+            ClientCtapCodec.decodeResponse(0x0B, decryptedReply.copyOfRange(1, decryptedReply.size))
+        )
+
+        // Accept non-32-byte granularity and non-zero padding bytes while rejecting 0-byte unpadded frames per PXP §6.2
+        val aeadKey = ByteArray(32) { 0x42 }
+        val crypter = NoiseCrypter(rKey = aeadKey, wKey = aeadKey)
+        val arbitraryPadded = byteArrayOf(0x01, 0x00, 0xAA.toByte(), 0xBB.toByte(), 0xCC.toByte(), 0x03)
+        val validCt = CryptoHelper.aesGcm(Cipher.ENCRYPT_MODE, aeadKey, ByteArray(12), arbitraryPadded)
+        assertArrayEquals(byteArrayOf(0x01, 0x00), crypter.decrypt(validCt))
+
+        val emptyPlaintextCt = CryptoHelper.aesGcm(
+            Cipher.ENCRYPT_MODE,
+            aeadKey,
+            ByteArray(12).also { it[11] = 1 },
+            byteArrayOf(0xFF.toByte(), 0x01)
+        )
+        assertThrows(GeneralSecurityException::class.java) {
+            crypter.decrypt(emptyPlaintextCt)
         }
     }
 }
