@@ -4,6 +4,7 @@ import android.app.Activity
 import android.content.Intent
 import android.content.pm.Signature
 import android.content.pm.SigningInfo
+import android.net.Uri
 import android.os.Bundle
 import android.os.CancellationSignal
 import android.os.OutcomeReceiver
@@ -35,9 +36,11 @@ import androidx.credentials.provider.PendingIntentHandler
 import androidx.credentials.provider.ProviderClearCredentialStateRequest
 import androidx.credentials.provider.PublicKeyCredentialEntry
 import io.github.gn998.librecable.authenticator.proxy.CredentialManagerProxy
+import io.github.gn998.librecable.authenticator.ui.FidoQrScanActivity
 import io.github.gn998.librecable.client.ctap.ClientWebAuthnAssembler
 import io.github.gn998.librecable.client.provider.BridgeCredentialProviderService
 import io.github.gn998.librecable.client.provider.PrivilegedAllowlist
+import io.github.gn998.librecable.client.qr.HybridQrGenerator
 import io.github.gn998.librecable.client.ui.ClientQrPromptActivity
 import io.github.gn998.librecable.core.ctap.codec.CtapCodec
 import io.github.gn998.librecable.core.ctap.codec.CtapCodecException
@@ -48,6 +51,7 @@ import io.github.gn998.librecable.core.security.CryptoUtils
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.yield
+import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -462,5 +466,48 @@ class CredentialDelegationContractTest {
         assertNotNull(cancelException)
         assertEquals("User dismissed QR code prompt", cancelException?.message)
         controller.destroy()
+    }
+
+    @Test
+    fun privilegedAllowlist_acceptsPasskeyDalRelationsAndRejectsUnknown() {
+        val method = PrivilegedAllowlist::class.java
+            .getDeclaredMethod("hasAuthorizedRelation", JSONArray::class.java)
+            .apply { isAccessible = true }
+
+        fun isRelationAuthorized(vararg relations: String): Boolean =
+            method.invoke(PrivilegedAllowlist, JSONArray(relations.toList())) as Boolean
+
+        // Accept both handle_all_urls (required for Android passkeys) and get_login_creds DAL relations
+        assertTrue(isRelationAuthorized("delegate_permission/common.handle_all_urls"))
+        assertTrue(isRelationAuthorized("delegate_permission/common.get_login_creds"))
+        assertTrue(
+            isRelationAuthorized(
+                "delegate_permission/common.handle_all_urls",
+                "delegate_permission/common.get_login_creds"
+            )
+        )
+
+        // Reject empty and unknown DAL relations
+        assertFalse(isRelationAuthorized())
+        assertFalse(isRelationAuthorized("delegate_permission/common.unknown_relation", ""))
+    }
+
+    @Test
+    fun fidoQrScanActivity_rejectsNonViewAndHistoryReplayIntents() {
+        val validUri = Uri.parse(HybridQrGenerator.generateQrSession(operationHint = "mc").fidoUri)
+
+        // Reject explicit launches without ACTION_VIEW or with non-VIEW actions before starting foreground services
+        val blockedIntents = listOf(
+            Intent(app, FidoQrScanActivity::class.java).setData(validUri),
+            Intent(Intent.ACTION_MAIN, validUri),
+            Intent(Intent.ACTION_VIEW, validUri).addFlags(Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY)
+        )
+
+        for (blockedIntent in blockedIntents) {
+            val controller = Robolectric.buildActivity(FidoQrScanActivity::class.java, blockedIntent).create()
+            assertTrue(controller.get().isFinishing)
+            assertNull(Shadows.shadowOf(app).nextStartedService)
+            controller.destroy()
+        }
     }
 }
