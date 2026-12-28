@@ -371,7 +371,6 @@ class TransportManager(
                         bleAdvertiser.stopAdvertising()
                         return false
                     }
-                    onStatusUpdate?.invoke("Connecting...")
                     return true
                 }
 
@@ -410,7 +409,6 @@ class TransportManager(
                             bleAdvertiser.stopAdvertising()
                             return
                         }
-                        onStatusUpdate?.invoke("Connecting...")
                     } else {
                         onExtendedAdvertFailed(-1)
                     }
