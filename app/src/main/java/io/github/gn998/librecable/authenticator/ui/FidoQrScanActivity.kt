@@ -39,8 +39,8 @@ class FidoQrScanActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
 
         sheet = createBottomSheetLayout(
-            title = "Sign In",
-            initialStatus = "Connecting...",
+            title = "Sign In on Nearby Device",
+            initialStatus = "Connecting to nearby device...",
             onDismiss = ::finishAndRemoveTask
         )
         setContentView(sheet.root)
@@ -98,7 +98,11 @@ class FidoQrScanActivity : AppCompatActivity() {
     }
 
     private fun handleIntent(intent: Intent?) {
-        val uriString = intent?.dataString ?: run {
+        // Enforce explicit ACTION_VIEW and reject historical task replays at the single exported entry boundary
+        val uriString = intent?.takeIf {
+            it.action == Intent.ACTION_VIEW &&
+                (it.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) == 0
+        }?.dataString ?: run {
             finishAndRemoveTask()
             return
         }
@@ -113,15 +117,16 @@ class FidoQrScanActivity : AppCompatActivity() {
             failBeforeSession("Invalid FIDO QR code.")
             return
         }
-        // Reflect QR CBOR Key 5 flow hint immediately per CTAP 2.3 §11.5.1
-        sheet.titleView.text = if (qrData.operationHint == "mc") "Create Passkey" else "Sign In"
+        // Reflect QR CBOR Key 5 flow hint with explicit cross-device proximity wording per CTAP 2.3 §11.5.1 & WebAuthn L3 §13.2
+        sheet.titleView.text =
+            if (qrData.operationHint == "mc") "Create Passkey on Nearby Device" else "Sign In on Nearby Device"
+        sheet.showProgress("Connecting to nearby device...")
 
         val missing = arrayOf(
             Manifest.permission.BLUETOOTH_ADVERTISE,
             Manifest.permission.BLUETOOTH_CONNECT
         ).filter { ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED }
         if (missing.isNotEmpty()) {
-            sheet.showProgress("Connecting...")
             ActivityCompat.requestPermissions(this, missing.toTypedArray(), PERMISSION_REQUEST_CODE)
             return
         }
@@ -132,7 +137,6 @@ class FidoQrScanActivity : AppCompatActivity() {
         }
 
         activeFidoUri = uriString
-        sheet.showProgress("Connecting...")
         try {
             sessionController.onQrCodeScanned(
                 peerPublicKey = qrData.publicKey,
