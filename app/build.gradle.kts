@@ -24,7 +24,7 @@ val tunnelMode = if (tunnelId == 0) "default (0)" else "custom"
 println("--> [Gradle Build Config] Resolved TUNNEL_ID mode: $tunnelMode")
 
 android {
-    namespace = "com.dev.fido.bridge"
+    namespace = "io.github.gn998.librecable"
     // Compile against API 37 required by OkHttp 5.5.1 AAR metadata while preserving Android 14+ (API 34) runtime floor
     compileSdk = 37
 
