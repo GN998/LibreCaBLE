@@ -74,6 +74,16 @@ class TunnelWebsocket(
             }
 
             override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
+                if (isClientClosed) return
+                // Abort tunnel immediately on empty or >1 MiB frames before heap copy per CTAP 2.3 §11.5.1.2 & PXP v1.0 §6.2
+                if (bytes.size !in 1..PxpDataChannel.MAX_FRAME_BYTES) {
+                    Log.w("TunnelWebsocket", "Rejected out-of-bounds binary frame: ${bytes.size} bytes")
+                    isClientClosed = true
+                    webSocket.cancel()
+                    onStatusUpdate?.invoke("WebSocket Error: Frame size out of bounds")
+                    onDisconnected?.invoke()
+                    return
+                }
                 onMessageReceived(bytes.toByteArray())
             }
 

@@ -389,6 +389,20 @@ class CtapWebAuthnPassthroughTest {
         assertThrows(CtapCodecException::class.java) {
             ClientCtapCodec.decodeResponse(0x01, oversizedMcResp, negotiatedGa)
         }
+
+        // Reject container-typed (array/map) CBOR map keys in both strict and non-strict modes to prevent hash-collision DoS
+        val listKeyCbor = byteArrayOf(0xA1.toByte(), 0x81.toByte(), 0x01, 0x01)
+        val mapKeyCbor = byteArrayOf(0xA1.toByte(), 0xA0.toByte(), 0x01)
+        for (containerKeyPayload in listOf(listKeyCbor, mapKeyCbor)) {
+            for (strictMode in listOf(true, false)) {
+                assertEquals(
+                    CtapStatus.ERR_INVALID_CBOR,
+                    assertThrows(CtapCodecException::class.java) {
+                        CtapCodec.SimpleCbor.read(containerKeyPayload, strict = strictMode)
+                    }.statusCode
+                )
+            }
+        }
     }
 
     @Test

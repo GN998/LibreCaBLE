@@ -34,11 +34,6 @@ class ClientL2capChannel(
     private val connectTimeoutMs: Long = 0L
 ) : PxpDataChannel {
 
-    companion object {
-        // Cap inbound frame size to 1 MiB to match PXP §6.2 plaintext limits and prevent OOM on corrupted length headers
-        private const val MAX_FRAME_BYTES = 1 shl 20
-    }
-
     private val channelScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
     private val outboundQueue = Channel<ByteArray>(Channel.UNLIMITED)
 
@@ -139,7 +134,7 @@ class ClientL2capChannel(
             try {
                 while (isActive && !isClientClosed) {
                     val length = input.readInt()
-                    if (length <= 0 || length > MAX_FRAME_BYTES) {
+                    if (length !in 1..PxpDataChannel.MAX_FRAME_BYTES) {
                         throw IOException("Invalid L2CAP frame length: $length")
                     }
                     val buffer = ByteArray(length)

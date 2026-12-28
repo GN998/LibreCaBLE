@@ -13,6 +13,7 @@ import io.github.gn998.librecable.core.ctap.model.PrfValues
 import io.github.gn998.librecable.core.security.CryptoUtils
 import java.io.ByteArrayOutputStream
 import java.util.Arrays
+import java.util.TreeMap
 
 /**
  * Custom exception representing CTAP codec errors with standard protocol status codes.
@@ -355,6 +356,18 @@ object CtapCodec {
 
     // A lightweight, dependency-free CBOR encoder/decoder optimized for FIDO structures
     object SimpleCbor {
+        // Order scalar CBOR map keys in a TreeMap to prevent O(N^2) hash-collision degradation and deduplicate byte-string keys by content
+        private val CBOR_KEY_COMPARATOR = Comparator<Any?> { a, b ->
+            fun rank(v: Any?) = when (v) { is Long -> 0; is ByteArray -> 1; is String -> 2; else -> 3 }
+            when {
+                a === b -> 0
+                a is Long && b is Long -> a.compareTo(b)
+                a is ByteArray && b is ByteArray -> Arrays.compareUnsigned(a, b)
+                a is String && b is String -> a.compareTo(b)
+                else -> rank(a).compareTo(rank(b))
+            }
+        }
+
         /**
          * Decode a single root CBOR item and reject any unconsumed trailing bytes.
          */
@@ -399,9 +412,13 @@ object CtapCodec {
                 pos += len
                 return res
             }
-            fun readItem(depth: Int): Any? {
+            fun readItem(depth: Int, scalarKeyOnly: Boolean = false): Any? {
                 val b = readByte()
                 val majorType = b shr 5
+                // Restrict CBOR map keys to scalar types (integers, byte strings, text strings) per CTAP 2.3 §8 & PXP v1.0 §5.2
+                if (scalarKeyOnly && majorType > 3) {
+                    throw CtapCodecException(CtapStatus.ERR_INVALID_CBOR, "Unsupported CBOR map key major type: $majorType")
+                }
                 val info = b and 0x1F
 
                 // Decode unsigned argument and enforce CTAP 2.3 §8 canonical minimal-length integer encoding when strict
@@ -468,9 +485,9 @@ object CtapCodec {
                             throw CtapCodecException(CtapStatus.ERR_INVALID_CBOR, "CBOR nesting depth exceeds limit of $maxDepth")
                         }
                         val len = requireIntLength(value)
-                        val map = linkedMapOf<Any?, Any?>()
+                        val map = TreeMap<Any?, Any?>(CBOR_KEY_COMPARATOR)
                         for (i in 0 until len) {
-                            val k = readItem(depth + 1)
+                            val k = readItem(depth + 1, scalarKeyOnly = true)
                             // Reject duplicate map keys per CTAP 2.3 §8 canonical CBOR decoding rules
                             if (map.containsKey(k)) {
                                 throw CtapCodecException(CtapStatus.ERR_INVALID_CBOR, "Duplicate CBOR map key: $k")
