@@ -44,6 +44,8 @@ class TransportManager(
     private val transportScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
     @Volatile
     private var handshakeTimeoutJob: Job? = null
+    @Volatile
+    private var activeCtapJob: Job? = null
 
     @Volatile
     var onStatusUpdate: ((String) -> Unit)? = null
@@ -59,6 +61,9 @@ class TransportManager(
         if (activeChannel === channel) {
             handshakeTimeoutJob?.cancel()
             handshakeTimeoutJob = null
+            // Cancel in-flight CTAP job immediately so Android CredentialManager dismisses its active prompt
+            activeCtapJob?.cancel()
+            activeCtapJob = null
             activeChannel = null
             activeSessionCloser = null
             true
@@ -201,7 +206,7 @@ class TransportManager(
                             onStatusUpdate?.invoke("Verifying...")
 
                             // Dispatch CTAP request asynchronously so transport reader thread remains responsive
-                            transportScope.launch {
+                            val ctapJob = transportScope.launch {
                                 try {
                                     val response = onRequestReceived(ctapReq)
                                     // Ensure coroutine was not cancelled and claim the reply slot atomically against user dismissal
@@ -259,15 +264,19 @@ class TransportManager(
                                     isProcessingCtap.set(false)
                                 }
                             }
+                            synchronized(this@TransportManager) {
+                                if (activeChannel === sourceChannel) activeCtapJob = ctapJob else ctapJob.cancel()
+                            }
                         }
                         0x00 -> {
                             // Enforce 1-byte shutdown message format before closing cleanly per CTAP 2.3 §11.5.1.2 / PXP v1.0 §6.2
                             require(decrypted.size == 1) { "Shutdown frame must be 1 byte, got ${decrypted.size}" }
                             Log.d("TransportManager", "Received Shutdown message (0x00), closing channel.")
                             bleAdvertiser.stopAdvertising()
+                            val wasProcessing = isProcessingCtap.get()
                             if (clearActiveSession(sourceChannel)) {
                                 // Preserve any terminal status (e.g., Cancelled) already set by a finishing ceremony
-                                if (!isProcessingCtap.get()) {
+                                if (!wasProcessing) {
                                     onStatusUpdate?.invoke("Completed")
                                 }
                                 sourceChannel.close()
@@ -475,6 +484,8 @@ class TransportManager(
         if (channel != null) {
             if (closer != null) closer(channel) else channel.cancel()
         }
+        activeCtapJob?.cancel()
+        activeCtapJob = null
         transportScope.coroutineContext.cancelChildren()
         bleAdvertiser.stopAdvertising()
     }
