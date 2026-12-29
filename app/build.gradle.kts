@@ -64,8 +64,8 @@ android {
         applicationId = "io.github.gn998.librecable"
         minSdk = 34
         targetSdk = 37
-        versionCode = 30
-        versionName = "1.9.1"
+        versionCode = 31
+        versionName = "1.9.2"
 
         buildConfigField("int", "TUNNEL_ID", "$tunnelId")
     }
