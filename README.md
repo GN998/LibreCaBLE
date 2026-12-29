@@ -32,7 +32,8 @@ A lightweight, standalone FIDO2 hybrid transport (CTAP 2.3 §11.5 / PXP v1.0, hi
      * **[Bitwarden](https://github.com/bitwarden/android)**: Confirm the local trust prompt during authentication.
      * **[Authnkey](https://github.com/mimi89999/Authnkey)**: Works out of the box (no `prf` support yet).
      * **[Monica](https://github.com/Monica-Pass/Monica)**: Works out of the box.
-     * **[Keyguard](https://github.com/AChep/keyguard-app)**: Support coming in the next Keyguard release.
+     * **[Keyguard](https://github.com/AChep/keyguard-app)**: Works out of the box.
+     * **[KeePassDX](https://github.com/Kunzisoft/KeePassDX)**: It's in the works.
      * **Other providers**: Must officially allowlist LibreCaBLE or support local user trust; for open-source providers, you can add this entry and rebuild:
        * **Package**: `io.github.gn998.librecable` (legacy `v1.8.4`: `com.dev.fido.bridge`)
        * **SHA-256**: `86:44:E2:17:76:07:C7:5C:BC:B7:E3:DE:0E:AB:3E:BB:E6:3B:0B:59:56:BC:1C:A0:DB:EC:53:3E:49:31:1F:E1`
