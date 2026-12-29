@@ -40,6 +40,7 @@ class TransportManager(
 
     @Volatile
     private var activeChannel: PxpDataChannel? = null
+    private var activeSessionCloser: ((PxpDataChannel) -> Unit)? = null
     private val transportScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
     @Volatile
     private var handshakeTimeoutJob: Job? = null
@@ -59,6 +60,7 @@ class TransportManager(
             handshakeTimeoutJob?.cancel()
             handshakeTimeoutJob = null
             activeChannel = null
+            activeSessionCloser = null
             true
         } else {
             false
@@ -92,6 +94,8 @@ class TransportManager(
                 return@launch
             }
             val isProcessingCtap = AtomicBoolean(false)
+            val hasPendingCtapRequest = AtomicBoolean(false)
+            var isHandshakeReady = false
 
             // Pre-derive the 64-byte EID key before connecting so BLE advertising can start immediately
             val eidKey = CryptoHelper.hkdf(
@@ -106,6 +110,21 @@ class TransportManager(
             fun sendEncryptedFrame(channel: PxpDataChannel, plaintext: ByteArray) {
                 synchronized(sessionNoise) {
                     channel.sendFrame(sessionNoise.encrypt(plaintext))
+                }
+            }
+
+            // Reply with ERR_OPERATION_DENIED (0x27) for any unresponded CTAP command and drain cleanly on user dismissal
+            val sessionCloser: (PxpDataChannel) -> Unit = { ch ->
+                if (isHandshakeReady) {
+                    if (hasPendingCtapRequest.compareAndSet(true, false)) {
+                        Log.d("TransportManager", "Session stopped with pending CTAP request; sending ERR_OPERATION_DENIED (0x27)")
+                        runCatching {
+                            sendEncryptedFrame(ch, byteArrayOf(0x01, CtapStatus.ERR_OPERATION_DENIED))
+                        }
+                    }
+                    ch.close()
+                } else {
+                    ch.cancel()
                 }
             }
 
@@ -132,16 +151,22 @@ class TransportManager(
 
             fun completeNoiseHandshake(sourceChannel: PxpDataChannel, serverHello: ByteArray) {
                 if (activeChannel !== sourceChannel) return
-                // Cancel the handshake watchdog and stop BLE proximity advertising after ClientHello is authenticated
-                synchronized(this@TransportManager) {
-                    handshakeTimeoutJob?.cancel()
-                    handshakeTimeoutJob = null
-                }
                 bleAdvertiser.stopAdvertising()
 
-                // Enqueue ServerHello and Post-Handshake frames back-to-back before UI dispatch to minimize round-trip latency
-                sourceChannel.sendFrame(serverHello)
-                sendEncryptedFrame(sourceChannel, CACHED_POST_HANDSHAKE_MSG)
+                // Enqueue ServerHello and Post-Handshake frames atomically before enabling graceful session close
+                val completed = synchronized(this@TransportManager) {
+                    if (activeChannel !== sourceChannel) {
+                        false
+                    } else {
+                        handshakeTimeoutJob?.cancel()
+                        handshakeTimeoutJob = null
+                        sourceChannel.sendFrame(serverHello)
+                        sendEncryptedFrame(sourceChannel, CACHED_POST_HANDSHAKE_MSG)
+                        isHandshakeReady = true
+                        true
+                    }
+                }
+                if (!completed) return
 
                 Log.d("TransportManager", "Noise KNpsk0 Handshake Success! Sent Post-Handshake Message.")
                 onStatusUpdate?.invoke("Connected")
@@ -160,6 +185,13 @@ class TransportManager(
                                 sendEncryptedFrame(sourceChannel, byteArrayOf(0x01, CtapStatus.ERR_CHANNEL_BUSY))
                                 return
                             }
+                            val accepted = synchronized(this@TransportManager) {
+                                (activeChannel === sourceChannel).also { if (it) hasPendingCtapRequest.set(true) }
+                            }
+                            if (!accepted) {
+                                isProcessingCtap.set(false)
+                                return
+                            }
 
                             val ctapReq = decrypted.copyOfRange(1, decrypted.size)
                             // Avoid coercing empty CTAP payloads into a fake 0x00 command byte so logs reflect actual wire data
@@ -172,12 +204,18 @@ class TransportManager(
                             transportScope.launch {
                                 try {
                                     val response = onRequestReceived(ctapReq)
-                                    // Ensure coroutine was not cancelled and session was not replaced while awaiting UI prompt
+                                    // Ensure coroutine was not cancelled and claim the reply slot atomically against user dismissal
                                     ensureActive()
-                                    if (activeChannel !== sourceChannel) return@launch
-
                                     val framedResponse = byteArrayOf(0x01) + response
-                                    sendEncryptedFrame(sourceChannel, framedResponse)
+                                    val sent = synchronized(this@TransportManager) {
+                                        if (activeChannel === sourceChannel && hasPendingCtapRequest.compareAndSet(true, false)) {
+                                            sendEncryptedFrame(sourceChannel, framedResponse)
+                                            true
+                                        } else {
+                                            false
+                                        }
+                                    }
+                                    if (!sent) return@launch
 
                                     // Close the channel cleanly after a MakeCredential (0x01) or GetAssertion (0x02) ceremony
                                     // unless it was a silent pre-flight probe (up=false), where the client expects the channel
@@ -209,6 +247,7 @@ class TransportManager(
                                 } catch (e: CancellationException) {
                                     throw e
                                 } catch (e: Exception) {
+                                    hasPendingCtapRequest.set(false)
                                     Log.e("TransportManager", "Error processing CTAP request", e)
                                     onStatusUpdate?.invoke("Error: ${e.message}")
                                     // Cancel the underlying channel on fatal CTAP dispatch errors to prevent orphaned keep-alive pings
@@ -310,6 +349,7 @@ class TransportManager(
                         handshakeTimeoutJob = null
                         priorChannel?.cancel()
                         activeChannel = dualChannel
+                        activeSessionCloser = sessionCloser
                         true
                     } else {
                         false
@@ -427,9 +467,15 @@ class TransportManager(
     fun stopSession() {
         handshakeTimeoutJob?.cancel()
         handshakeTimeoutJob = null
+        val channel = activeChannel
+        val closer = activeSessionCloser
+        activeChannel = null
+        activeSessionCloser = null
+        // Drain pending or newly queued 0x27 cancellation frames before cancelling coroutines
+        if (channel != null) {
+            if (closer != null) closer(channel) else channel.cancel()
+        }
         transportScope.coroutineContext.cancelChildren()
         bleAdvertiser.stopAdvertising()
-        activeChannel?.cancel()
-        activeChannel = null
     }
 }
