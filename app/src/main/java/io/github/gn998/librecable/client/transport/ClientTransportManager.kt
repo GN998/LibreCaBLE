@@ -39,6 +39,8 @@ class ClientTransportManager(
     @Volatile
     private var activeChannel: PxpDataChannel? = null
 
+    private var activeNoiseSession: ClientNoiseSession? = null
+
     @Volatile
     private var sessionTimeoutJob: Job? = null
 
@@ -53,6 +55,7 @@ class ClientTransportManager(
             sessionTimeoutJob?.cancel()
             sessionTimeoutJob = null
             activeChannel = null
+            activeNoiseSession = null
             true
         } else {
             false
@@ -212,10 +215,9 @@ class ClientTransportManager(
                             val rawCtapResp = decrypted.copyOfRange(1, decrypted.size)
                             val parsedResp = ClientCtapCodec.decodeResponse(commandByte, rawCtapResp, currentNegotiated)
 
-                            // Send typeShutdown (0x00) to close the hybrid transaction cleanly per PXP §6.2
-                            runCatching { sendEncryptedFrame(sourceChannel, byteArrayOf(0x00)) }
-
                             if (completed.compareAndSet(false, true) && clearActiveSession(sourceChannel)) {
+                                // Send typeShutdown (0x00) to close the hybrid transaction cleanly per PXP §6.2
+                                runCatching { sendEncryptedFrame(sourceChannel, byteArrayOf(0x00)) }
                                 sourceChannel.close()
                                 onSuccess(parsedResp)
                             }
@@ -283,6 +285,7 @@ class ClientTransportManager(
                 if (expectedPriorChannel == null || activeChannel === expectedPriorChannel) {
                     expectedPriorChannel?.cancel()
                     activeChannel = ws
+                    activeNoiseSession = noiseSession
                     true
                 } else {
                     false
@@ -328,6 +331,7 @@ class ClientTransportManager(
             )
             synchronized(this) {
                 activeChannel = l2cap
+                activeNoiseSession = noiseSession
             }
             l2cap.connect()
         } else {
@@ -341,7 +345,19 @@ class ClientTransportManager(
         sessionTimeoutJob = null
         transportScope.coroutineContext.cancelChildren()
         bleScanner.stopScanning()
-        activeChannel?.cancel()
+        val channel = activeChannel
+        val noise = activeNoiseSession
         activeChannel = null
+        activeNoiseSession = null
+        // Send encrypted typeShutdown (0x00) and drain cleanly on post-handshake user cancellation per PXP v1.0 §6.2
+        val sentShutdown = if (channel != null && noise != null) {
+            synchronized(noise) {
+                noise.isHandshakeComplete &&
+                    runCatching { channel.sendFrame(noise.encrypt(byteArrayOf(0x00))) }.isSuccess
+            }
+        } else {
+            false
+        }
+        if (sentShutdown) channel?.close() else channel?.cancel()
     }
 }

@@ -22,12 +22,15 @@ class DualPxpChannel(
     private val onHandshakeCompleted: (ByteArray) -> Unit,
     private val onMessageReceived: (ByteArray) -> Unit,
     private val onStatusUpdate: (String) -> Unit,
-    private val onDisconnected: (String?) -> Unit
+    private val onDisconnected: (String?) -> Unit,
+    private val isNetworkAvailable: () -> Boolean = { true }
 ) : PxpDataChannel {
 
     companion object {
-        // Bound pre-advertising WebSocket setup to 6s when BLE L2CAP is already listening so high-RTT links cannot stall proximity adverts
-        private const val WS_PRE_ADVERT_TIMEOUT_MS = 6_000L
+        // Bound pre-advertising WebSocket setup to 3.9s when BLE L2CAP is ready so unreachable tunnels do not miss the client's low-latency BLE scan window
+        private const val WS_PRE_ADVERT_TIMEOUT_MS = 3_900L
+        // Cap WebSocket-only setup (including system DNS resolution and TLS upgrade) when L2CAP is unavailable
+        private const val WS_ONLY_CONNECT_TIMEOUT_MS = 8_000L
     }
 
     data class PreparedAdvertParams(
@@ -94,7 +97,11 @@ class DualPxpChannel(
                 }
             }
 
-            if (0 !in supportedTransports) {
+            // Skip WebSocket allocation immediately when offline or behind a captive portal per PXP v1.0 §6.1 channel availability intersection
+            if (0 !in supportedTransports || !isNetworkAvailable()) {
+                if (0 in supportedTransports && assignedPsm == null && synchronized(stateLock) { !isStopped }) {
+                    onStatusUpdate("WebSocket Error: Network unavailable")
+                }
                 return finishL2capOnlyPreparation(assignedPsm)
             }
 
@@ -131,20 +138,24 @@ class DualPxpChannel(
             }
             ws.connect()
 
-            // Apply the short deadline exclusively when L2CAP is ready to carry the session;
-            // otherwise await OkHttp's full 4s connectTimeout so cellular links are not cut off prematurely.
+            // Apply the 3.9s pre-advert deadline when L2CAP is ready, or bound full DNS+TLS setup to 8s when WebSocket is the sole candidate
             var routingId = if (assignedPsm != null) {
                 withTimeoutOrNull(WS_PRE_ADVERT_TIMEOUT_MS) { wsReady.await() }
             } else {
-                wsReady.await()
+                withTimeoutOrNull(WS_ONLY_CONNECT_TIMEOUT_MS) { wsReady.await() }
             }
 
             // Await the remaining WebSocket connect window if L2CAP closed unexpectedly during the short timeout
             if (routingId == null && assignedPsm != null && !wsReady.isCompleted) {
                 val l2capAlive = synchronized(stateLock) { l2capCandidate != null }
                 if (!l2capAlive) {
-                    routingId = wsReady.await()
+                    routingId = withTimeoutOrNull(WS_ONLY_CONNECT_TIMEOUT_MS - WS_PRE_ADVERT_TIMEOUT_MS) {
+                        wsReady.await()
+                    }
                 }
+            }
+            if (routingId == null && !wsReady.isCompleted && shouldForwardWsError(ws)) {
+                onStatusUpdate("WebSocket Error: Connection timed out")
             }
 
             return finalizeDualPreparation(assignedPsm, routingId, ws)

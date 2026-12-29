@@ -31,7 +31,6 @@ import androidx.credentials.exceptions.CreateCredentialUnknownException
 import androidx.credentials.exceptions.GetCredentialCancellationException
 import androidx.credentials.exceptions.GetCredentialException
 import androidx.credentials.exceptions.GetCredentialUnknownException
-import androidx.credentials.exceptions.NoCredentialException
 import androidx.credentials.exceptions.domerrors.ConstraintError
 import androidx.credentials.exceptions.domerrors.DomError
 import androidx.credentials.exceptions.domerrors.InvalidStateError
@@ -234,7 +233,8 @@ class ClientQrPromptActivity : AppCompatActivity() {
                 },
                 onError = { errorMsg ->
                     runOnUiThread {
-                        failCeremony(errorMsg)
+                        // Map transport disconnects, timeouts, and protocol aborts to WebAuthn NotAllowedError per W3C WebAuthn L3 §5.1.3-5.1.4
+                        failCeremony(errorMsg, NotAllowedError())
                     }
                 }
             )
@@ -338,7 +338,8 @@ class ClientQrPromptActivity : AppCompatActivity() {
                         else -> CreateCredentialUnknownException("Authenticator returned CTAP error $statusHex")
                     },
                     when (response.errorCode) {
-                        CtapStatus.ERR_NO_CREDENTIALS -> NoCredentialException("No matching credentials on authenticator")
+                        // Surface 0x2E as WebAuthn NotAllowedError per WebAuthn L3 §5.1.4 so Chromium CredManHelper does not fall back to legacy GMS FIDO2
+                        CtapStatus.ERR_NO_CREDENTIALS -> GetPublicKeyCredentialDomException(NotAllowedError(), "No matching credentials on authenticator ($statusHex)")
                         CtapStatus.ERR_OPERATION_DENIED -> GetCredentialCancellationException("Operation denied on authenticator ($statusHex)")
                         CtapStatus.ERR_UNSUPPORTED_ALGORITHM -> GetPublicKeyCredentialDomException(NotSupportedError(), "Unsupported algorithm ($statusHex)")
                         CtapStatus.ERR_UNSUPPORTED_OPTION -> GetPublicKeyCredentialDomException(NotAllowedError(), "Required user verification unavailable ($statusHex)")
