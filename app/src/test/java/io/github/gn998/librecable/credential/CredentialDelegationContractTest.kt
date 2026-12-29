@@ -4,10 +4,14 @@ import android.app.Activity
 import android.content.Intent
 import android.content.pm.Signature
 import android.content.pm.SigningInfo
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.Bundle
 import android.os.CancellationSignal
 import android.os.OutcomeReceiver
+import android.service.credentials.CredentialProviderService.EXTRA_CREATE_CREDENTIAL_EXCEPTION
+import android.service.credentials.CredentialProviderService.EXTRA_CREATE_CREDENTIAL_REQUEST
 import android.service.credentials.CredentialProviderService.EXTRA_GET_CREDENTIAL_EXCEPTION
 import android.service.credentials.CredentialProviderService.EXTRA_GET_CREDENTIAL_REQUEST
 import android.view.WindowManager
@@ -20,7 +24,11 @@ import androidx.credentials.GetCredentialRequest
 import androidx.credentials.GetCredentialResponse
 import androidx.credentials.GetPublicKeyCredentialOption
 import androidx.credentials.PublicKeyCredential
+import androidx.credentials.exceptions.CreateCredentialCancellationException
+import androidx.credentials.exceptions.GetCredentialCancellationException
 import androidx.credentials.exceptions.NoCredentialException
+import androidx.credentials.exceptions.domerrors.ConstraintError
+import androidx.credentials.exceptions.domerrors.DomError
 import androidx.credentials.exceptions.domerrors.InvalidStateError
 import androidx.credentials.exceptions.domerrors.NotAllowedError
 import androidx.credentials.exceptions.domerrors.NotSupportedError
@@ -38,6 +46,7 @@ import androidx.credentials.provider.PublicKeyCredentialEntry
 import io.github.gn998.librecable.authenticator.proxy.CredentialManagerProxy
 import io.github.gn998.librecable.authenticator.ui.FidoQrScanActivity
 import io.github.gn998.librecable.client.ctap.ClientWebAuthnAssembler
+import io.github.gn998.librecable.client.ctap.PreparedClientCeremony
 import io.github.gn998.librecable.client.provider.BridgeCredentialProviderService
 import io.github.gn998.librecable.client.provider.PrivilegedAllowlist
 import io.github.gn998.librecable.client.qr.HybridQrGenerator
@@ -66,6 +75,7 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows
+import org.robolectric.shadows.ShadowNetworkCapabilities
 import java.lang.reflect.Proxy
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.coroutines.Continuation
@@ -154,6 +164,35 @@ class CredentialDelegationContractTest {
         return Intent(BridgeCredentialProviderService.ACTION_CLIENT_GET_PASSKEY)
             .setPackage(app.packageName)
             .putExtra(EXTRA_GET_CREDENTIAL_REQUEST, fwReq)
+    }
+
+    /**
+     * Construct a provider create-credential Intent via Android 14 framework types to exercise
+     * ClientQrPromptActivity registration error and cancellation mappings.
+     */
+    private fun buildProviderCreateIntent(
+        packageName: String = "com.android.chrome",
+        certBytes: ByteArray? = ByteArray(64) { (it + 0x21).toByte() },
+        origin: String? = "https://example.com",
+        requestJson: String = """{"rp":{"id":"example.com","name":"Example"},"user":{"id":"AQID","name":"u","displayName":"U"},"challenge":"AAAA","pubKeyCredParams":[{"type":"public-key","alg":-7}]}""",
+        clientDataHash: ByteArray? = sampleHash
+    ): Intent {
+        val signingInfo = SigningInfo()
+        if (certBytes != null) {
+            Shadows.shadowOf(signingInfo).setSignatures(arrayOf(Signature(certBytes)))
+        }
+        val jetpackReq = CreatePublicKeyCredentialRequest(
+            requestJson = requestJson,
+            clientDataHash = clientDataHash
+        )
+        val fwReq = android.service.credentials.CreateCredentialRequest(
+            android.service.credentials.CallingAppInfo(packageName, signingInfo, origin),
+            jetpackReq.type,
+            jetpackReq.credentialData
+        )
+        return Intent(BridgeCredentialProviderService.ACTION_CLIENT_CREATE_PASSKEY)
+            .setPackage(app.packageName)
+            .putExtra(EXTRA_CREATE_CREDENTIAL_REQUEST, fwReq)
     }
 
     private fun <R, E : Throwable> captureOutcome(block: (OutcomeReceiver<R, E>) -> Unit): Result<R> {
@@ -385,7 +424,7 @@ class CredentialDelegationContractTest {
     }
 
     @Test
-    fun privilegedAllowlistAndPromptActivity_permitRorRejectUntrustedCallersAndPopulateCancellation() = runTest {
+    fun privilegedAllowlistAndPromptActivity_permitRorRejectUntrustedCallersAndPopulateCancellation() {
         val testCert = ByteArray(64) { (it + 0x31).toByte() }
 
         // Reject untrusted browser against the real bundled assets/privileged_apps.json
@@ -507,6 +546,137 @@ class CredentialDelegationContractTest {
             val controller = Robolectric.buildActivity(FidoQrScanActivity::class.java, blockedIntent).create()
             assertTrue(controller.get().isFinishing)
             assertNull(Shadows.shadowOf(app).nextStartedService)
+            controller.destroy()
+        }
+    }
+
+    @Test
+    fun clientQrPromptActivity_mapsCtapStatusesAndTransportDisconnectsToWebAuthnExceptions() {
+        val handleRespMethod = ClientQrPromptActivity::class.java.getDeclaredMethod(
+            "handleCtapResponse",
+            PreparedClientCeremony::class.java,
+            Ctap2Response::class.java
+        ).apply { isAccessible = true }
+        val failMethod = ClientQrPromptActivity::class.java.getDeclaredMethod(
+            "failCeremony",
+            String::class.java,
+            DomError::class.java
+        ).apply { isAccessible = true }
+
+        val preparedGet = ClientWebAuthnAssembler.prepareGetAssertion(
+            requestJson = """{"rpId":"example.com","challenge":"AAAA"}""",
+            origin = "https://example.com",
+            providedClientDataHash = sampleHash
+        )
+        val preparedCreate = ClientWebAuthnAssembler.prepareMakeCredential(
+            requestJson = """{"rp":{"id":"example.com","name":"Example"},"user":{"id":"AQID","name":"u","displayName":"U"},"challenge":"AAAA","pubKeyCredParams":[{"type":"public-key","alg":-7}]}""",
+            origin = "https://example.com",
+            providedClientDataHash = sampleHash
+        )
+
+        fun inspectGetExceptionType(trigger: (ClientQrPromptActivity) -> Unit): String {
+            val intent = buildProviderGetIntent("com.android.chrome", ByteArray(32) { 1 }, "https://example.com")
+            val controller = Robolectric.buildActivity(ClientQrPromptActivity::class.java, intent).create()
+            return try {
+                val activity = controller.get()
+                trigger(activity)
+                assertTrue(activity.isFinishing)
+                val shadow = Shadows.shadowOf(activity)
+                assertEquals(Activity.RESULT_OK, shadow.resultCode)
+                shadow.resultIntent.getParcelableExtra(
+                    EXTRA_GET_CREDENTIAL_EXCEPTION,
+                    android.credentials.GetCredentialException::class.java
+                )!!.type
+            } finally {
+                controller.destroy()
+            }
+        }
+
+        fun inspectCreateExceptionType(trigger: (ClientQrPromptActivity) -> Unit): String {
+            val controller = Robolectric.buildActivity(ClientQrPromptActivity::class.java, buildProviderCreateIntent()).create()
+            return try {
+                val activity = controller.get()
+                trigger(activity)
+                assertTrue(activity.isFinishing)
+                val shadow = Shadows.shadowOf(activity)
+                assertEquals(Activity.RESULT_OK, shadow.resultCode)
+                shadow.resultIntent.getParcelableExtra(
+                    EXTRA_CREATE_CREDENTIAL_EXCEPTION,
+                    android.credentials.CreateCredentialException::class.java
+                )!!.type
+            } finally {
+                controller.destroy()
+            }
+        }
+
+        val notAllowedGetType = GetPublicKeyCredentialDomException(NotAllowedError(), "denied").type
+        val notAllowedCreateType = CreatePublicKeyCredentialDomException(NotAllowedError(), "denied").type
+
+        // Map 0x2E ERR_NO_CREDENTIALS and transport disconnects to NotAllowedError per WebAuthn L3 §5.1.4 & Chromium CredManHelper expectations
+        assertEquals(
+            notAllowedGetType,
+            inspectGetExceptionType { handleRespMethod.invoke(it, preparedGet, Ctap2Response.ErrorResponse(CtapStatus.ERR_NO_CREDENTIALS)) }
+        )
+        assertEquals(
+            notAllowedGetType,
+            inspectGetExceptionType { failMethod.invoke(it, "Connection closed before authentication completed.", NotAllowedError()) }
+        )
+        assertEquals(
+            notAllowedCreateType,
+            inspectCreateExceptionType { failMethod.invoke(it, "BLE L2CAP connection failed: I/O error", NotAllowedError()) }
+        )
+
+        // Preserve user cancellation types for 0x27 ERR_OPERATION_DENIED and asymmetric ConstraintError/NotAllowedError for 0x2B
+        assertEquals(
+            GetCredentialCancellationException().type,
+            inspectGetExceptionType { handleRespMethod.invoke(it, preparedGet, Ctap2Response.ErrorResponse(CtapStatus.ERR_OPERATION_DENIED)) }
+        )
+        assertEquals(
+            CreateCredentialCancellationException().type,
+            inspectCreateExceptionType { handleRespMethod.invoke(it, preparedCreate, Ctap2Response.ErrorResponse(CtapStatus.ERR_OPERATION_DENIED)) }
+        )
+        assertEquals(
+            notAllowedGetType,
+            inspectGetExceptionType { handleRespMethod.invoke(it, preparedGet, Ctap2Response.ErrorResponse(CtapStatus.ERR_UNSUPPORTED_OPTION)) }
+        )
+        assertEquals(
+            CreatePublicKeyCredentialDomException(ConstraintError(), "rk").type,
+            inspectCreateExceptionType { handleRespMethod.invoke(it, preparedCreate, Ctap2Response.ErrorResponse(CtapStatus.ERR_UNSUPPORTED_OPTION)) }
+        )
+    }
+
+    @Test
+    fun fidoQrScanActivity_isTunnelNetworkAvailable_permitsUnvalidatedInternetAndBlocksOfflineOrCaptivePortal() {
+        val cm = app.getSystemService(ConnectivityManager::class.java)
+        val shadowCm = Shadows.shadowOf(cm)
+        val method = FidoQrScanActivity::class.java.getDeclaredMethod("isTunnelNetworkAvailable").apply {
+            isAccessible = true
+        }
+        val controller = Robolectric.buildActivity(FidoQrScanActivity::class.java, Intent()).create()
+        try {
+            shadowCm.setDefaultNetworkActive(true)
+            val activeNet = checkNotNull(cm.activeNetwork)
+
+            // Permit internet-capable networks without NET_CAPABILITY_VALIDATED so GMS-Free AOSP ROMs and VPN tunnels are not skipped
+            val internetCaps = ShadowNetworkCapabilities.newInstance()
+            Shadows.shadowOf(internetCaps).addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+            shadowCm.setNetworkCapabilities(activeNet, internetCaps)
+            assertTrue(method.invoke(controller.get()) as Boolean)
+
+            // Block unauthenticated captive portals and networks lacking NET_CAPABILITY_INTERNET
+            Shadows.shadowOf(internetCaps).addCapability(NetworkCapabilities.NET_CAPABILITY_CAPTIVE_PORTAL)
+            shadowCm.setNetworkCapabilities(activeNet, internetCaps)
+            assertFalse(method.invoke(controller.get()) as Boolean)
+
+            val localOnlyCaps = ShadowNetworkCapabilities.newInstance()
+            shadowCm.setNetworkCapabilities(activeNet, localOnlyCaps)
+            assertFalse(method.invoke(controller.get()) as Boolean)
+
+            // Block when no active network is connected
+            shadowCm.setDefaultNetworkActive(false)
+            assertFalse(method.invoke(controller.get()) as Boolean)
+        } finally {
+            shadowCm.setDefaultNetworkActive(true)
             controller.destroy()
         }
     }

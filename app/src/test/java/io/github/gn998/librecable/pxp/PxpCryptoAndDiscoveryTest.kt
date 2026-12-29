@@ -7,7 +7,6 @@ import io.github.gn998.librecable.client.transport.noise.ClientNoiseSession
 import io.github.gn998.librecable.core.ctap.codec.CtapCodec
 import io.github.gn998.librecable.core.security.DomainDerivation
 import io.github.gn998.librecable.core.security.TunnelConfigManager
-import io.github.gn998.librecable.core.transport.noise.AES_ALGORITHM
 import io.github.gn998.librecable.core.transport.noise.CryptoHelper
 import io.github.gn998.librecable.core.transport.noise.NoiseCrypter
 import org.junit.After
