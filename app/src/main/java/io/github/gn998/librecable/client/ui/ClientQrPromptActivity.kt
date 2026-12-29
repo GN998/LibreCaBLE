@@ -234,7 +234,8 @@ class ClientQrPromptActivity : AppCompatActivity() {
                 },
                 onError = { errorMsg ->
                     runOnUiThread {
-                        failCeremony(errorMsg)
+                        // Map transport disconnects, timeouts, and protocol aborts to WebAuthn NotAllowedError per W3C WebAuthn L3 §5.1.3-5.1.4
+                        failCeremony(errorMsg, NotAllowedError())
                     }
                 }
             )

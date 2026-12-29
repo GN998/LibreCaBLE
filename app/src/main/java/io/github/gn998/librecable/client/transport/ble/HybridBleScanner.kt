@@ -41,9 +41,10 @@ class HybridBleScanner(
         }
 
         // Match both standard PXP Service Data (AD type 0x16) and legacy Service UUID (AD type 0x02/0x03) advertisements
+        // Enforce a 20-byte zero mask per PXP v1.0 §5.4.1 so controller APCF filters reject <20B beacons without empty-mask firmware quirks
         val filters = listOf(
             ScanFilter.Builder()
-                .setServiceData(fidoServiceUuid, ByteArray(0), ByteArray(0))
+                .setServiceData(fidoServiceUuid, ByteArray(20), ByteArray(20))
                 .build(),
             ScanFilter.Builder()
                 .setServiceUuid(fidoServiceUuid)
