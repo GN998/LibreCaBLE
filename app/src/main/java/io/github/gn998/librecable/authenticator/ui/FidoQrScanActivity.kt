@@ -6,6 +6,8 @@ import android.bluetooth.BluetoothManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.os.Bundle
 import android.util.Log
 import androidx.activity.OnBackPressedCallback
@@ -57,7 +59,8 @@ class FidoQrScanActivity : AppCompatActivity() {
         )
         val transportManager = TransportManager(
             bleAdvertiser = hybridBleAdvertiser,
-            adapterProvider = { bluetoothAdapter }
+            adapterProvider = { bluetoothAdapter },
+            isNetworkAvailable = ::isTunnelNetworkAvailable
         )
         sessionController = BridgeSessionController(this, transportManager).apply {
             onStatusUpdate = { status ->
@@ -149,6 +152,14 @@ class FidoQrScanActivity : AppCompatActivity() {
             failBeforeSession("Error: ${e.message}")
         }
     }
+
+    // Check active internet capability without requiring NET_CAPABILITY_VALIDATED so GMS-Free AOSP ROMs and VPN tunnels are not falsely skipped
+    private fun isTunnelNetworkAvailable(): Boolean = runCatching {
+        val cm = applicationContext.getSystemService(ConnectivityManager::class.java) ?: return false
+        val caps = cm.getNetworkCapabilities(cm.activeNetwork ?: return false) ?: return false
+        caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+            !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_CAPTIVE_PORTAL)
+    }.getOrDefault(true)
 
     private fun failBeforeSession(message: String) {
         if (activeFidoUri != null) {

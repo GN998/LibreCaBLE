@@ -22,7 +22,8 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 class TransportManager(
     private val bleAdvertiser: HybridBleAdvertiser,
-    private val adapterProvider: () -> BluetoothAdapter? = { null }
+    private val adapterProvider: () -> BluetoothAdapter? = { null },
+    private val isNetworkAvailable: () -> Boolean = { true }
 ) {
     companion object {
         // Pre-serialize immutable post-handshake CBOR payload once to eliminate encoding overhead during handshake
@@ -347,7 +348,8 @@ class TransportManager(
                             }
                             onSessionTerminated?.invoke()
                         }
-                    }
+                    },
+                    isNetworkAvailable = isNetworkAvailable
                 )
 
                 // Register activeChannel before suspending on prepare() so stopSession() cancels in-flight sockets without leaks
