@@ -54,11 +54,11 @@ A lightweight, standalone FIDO2 hybrid transport (CTAP 2.3 §11.5 / PXP v1.0, hi
 | QR-Initiated (`FIDO:/` URI) | ✅ | ✅ | Stateless PXP v1.0 / CTAP 2.3 (`KNpsk0`) |
 | BLE (`0xFFF9`) & L2CAP CoC | ✅ | ✅ | L2CAP CoC requires BLE Extended Advertising (Bluetooth 5.0+) |
 | Tunnel Service (WebSockets) | ✅ | ✅ | `encodedTunnelServerDomain`: `0`, `256–65535` (Client: also `1`) |
-| Privileged Caller & Origin | ✅ | ✅ | `CREDENTIAL_MANAGER_SET_ORIGIN`, `privileged_apps.json`, `android:apk-key-hash` + `assetlinks.json` |
+| Privileged Caller & Origin | ✅ | ✅ | Auth: `CREDENTIAL_MANAGER_SET_ORIGIN`; Client: `privileged_apps.json`, `android:apk-key-hash` + `assetlinks.json` |
 | `MakeCredential` & `GetAssertion` | ✅ | ✅ | Discoverable (`rk`) & non-discoverable; Auth intercepts silent pre-flight (`up=false`) |
-| Post-Handshake & `GetInfo` (`0x04`) | ✅ | ✅ | Post-handshake `authenticatorGetInfo` + `0x04`; advertises `hybrid`/`internal`/`nfc`/`usb` |
-| Built-in UV (`uv` / `alwaysUv`) | ✅ | ✅ | Via Android `CredentialManager` (no `clientPin` / `pinUvAuthProtocols`) |
-| Attestation (`none` / `indirect` / `direct`) | ✅ | ✅ | Direct pass-through; Client replaces `"none"` with `fmt: "none"`, `attStmt: {}` (preserves 16-byte AAGUID) |
+| Post-Handshake & `GetInfo` (`0x04`) | ✅ | ✅ | Auth serves post-handshake `GetInfo` + `0x04` (`hybrid`/`internal`/`nfc`/`usb`); Client consumes post-handshake `GetInfo` |
+| Built-in UV (`uv` / `alwaysUv`) | ✅ | ✅ | Auth: via Android `CredentialManager` (`uv` + `alwaysUv`); Client: negotiates peer `uv` (no `clientPin` / `pinUvAuthProtocols`) |
+| Attestation (`none` / `indirect` / `direct`) | ✅ | ✅ | Auth maps `attestationFormatsPreference` (`["none"]` -> `"none"`, else `"direct"`); Client strips to `fmt: "none"`, `attStmt: {}` when preference is `"none"` (preserves 16-byte AAGUID) |
 | Public Key Formats (SPKI) | — | ✅ | EC2 (`P-256`/`P-384`/`P-521`), Ed25519, RSA, ML-DSA-44/65/87 (RFC 9881) |
 | `prf` Extension | ✅ | ✅ | Hybrid `prf` on the wire (not `hmac-secret`); Auth bridges via `prfAlreadyHashed` and ignores empty `{}` probes |
 | `Selection` (`0x0B`) | ✅ | — | `authenticatorSelection` (satisfied by QR scan) |
