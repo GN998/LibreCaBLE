@@ -109,13 +109,14 @@ class FidoQrScanActivity : AppCompatActivity() {
             finishAndRemoveTask()
             return
         }
-        // Ignore duplicate intents from QR scanner apps so ongoing CredentialManager prompts are not cancelled
-        if (uriString == activeFidoUri) {
+        val normalizedUri = HybridQrParser.normalizeUri(uriString)
+        // Deduplicate against canonical uppercase FIDO:/ URI so lowercase scheme normalizations do not abort active prompts
+        if (normalizedUri != null && normalizedUri == activeFidoUri) {
             Log.d("FidoQrScan", "Ignoring duplicate FIDO URI intent")
             return
         }
 
-        val qrData = HybridQrParser.parse(uriString)
+        val qrData = normalizedUri?.let(HybridQrParser::parse)
         if (qrData == null) {
             failBeforeSession("Invalid FIDO QR code.")
             return
@@ -139,7 +140,7 @@ class FidoQrScanActivity : AppCompatActivity() {
             return
         }
 
-        activeFidoUri = uriString
+        activeFidoUri = normalizedUri
         try {
             sessionController.onQrCodeScanned(
                 peerPublicKey = qrData.publicKey,
