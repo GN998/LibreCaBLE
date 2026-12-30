@@ -264,4 +264,81 @@ class PxpCryptoAndDiscoveryTest {
             rx.decrypt(ct3)
         }
     }
+
+    @Test
+    fun hybridQrParser_enforcesBoundedAsciiDigitsOnCurveKey0AndNegativeGreaseKeys() {
+        val (pub, _) = CryptoHelper.generateEcKeyPair()
+        val compressedPub = CryptoHelper.compressECKey(pub)
+        val secret = ByteArray(16) { (it + 0x21).toByte() }
+        val baseMap = mapOf<Long, Any>(
+            0L to compressedPub,
+            1L to secret,
+            2L to DomainDerivation.NUM_ASSIGNED_DOMAINS
+        )
+        val validDigits = HybridQrGenerator.encodeDigitPayload(CtapCodec.SimpleCbor.write(baseMap))
+
+        // Normalize mixed-case ASCII FIDO:/ prefixes while rejecting authority slashes, empty payloads, and non-ASCII lookalikes
+        assertEquals("FIDO:/$validDigits", HybridQrParser.normalizeUri("fido:/$validDigits"))
+        assertEquals("FIDO:/$validDigits", HybridQrParser.normalizeUri("FiDo:/$validDigits"))
+        assertNull(HybridQrParser.normalizeUri("FIDO:/"))
+        assertNull(HybridQrParser.normalizeUri("FIDO://$validDigits"))
+        assertNull(HybridQrParser.normalizeUri("F\u0130DO:/$validDigits"))
+
+        // Reject leading signs and non-ASCII Unicode digits accepted by String.toLongOrNull() per PXP v1.0 §5.1
+        for (badPayload in listOf(
+            "+${validDigits.substring(1)}",
+            "-0000000000000000",
+            "+00",
+            "-00",
+            "\uFF10\uFF10\uFF10"
+        )) {
+            assertNull(HybridQrParser.normalizeUri("FIDO:/$badPayload"))
+            assertNull(HybridQrParser.parse("FIDO:/$badPayload"))
+        }
+
+        // Enforce 4096-digit main-thread DoS ceiling on exported BROWSABLE intents
+        assertNotNull(HybridQrParser.normalizeUri("FIDO:/" + "0".repeat(4096)))
+        assertNull(HybridQrParser.normalizeUri("FIDO:/" + "0".repeat(4097)))
+        assertNull(HybridQrParser.parse("FIDO:/" + "0".repeat(4097)))
+
+        // Reject invalid modulo-17 digit remainders and out-of-range uint56 / trailing chunk values per PXP v1.0 §5.1
+        for (badRemainder in listOf(1, 2, 4, 6, 7, 9, 11, 12, 14, 16)) {
+            assertNull(HybridQrParser.parse("FIDO:/" + "0".repeat(badRemainder)))
+        }
+        assertNull(HybridQrParser.parse("FIDO:/99999999999999999"))
+        assertNull(HybridQrParser.parse("FIDO:/256"))
+
+        // Reject uncompressed, truncated, bad-prefix, and off-curve Key 0 points synchronously before session setup
+        val offCurvePub = (1..32).map { x ->
+            ByteArray(33).apply {
+                this[0] = 0x02
+                this[32] = x.toByte()
+            }
+        }.first { candidate ->
+            runCatching { CryptoHelper.decompressECKey(candidate) }.isFailure
+        }
+        for (malformedKey in listOf(
+            CryptoHelper.uncompressECKey(pub),
+            compressedPub.copyOf(32),
+            compressedPub.copyOf().apply { this[0] = 0x04 },
+            offCurvePub
+        )) {
+            val badKeyCbor = CtapCodec.SimpleCbor.write(baseMap + (0L to malformedKey))
+            assertNull(HybridQrParser.parse("FIDO:/" + HybridQrGenerator.encodeDigitPayload(badKeyCbor)))
+        }
+
+        // Preserve extensibility for negative (< -256) and positive (> 255) GREASE integer keys per PXP v1.0 §5.3.1
+        val greaseCbor = CtapCodec.SimpleCbor.write(
+            baseMap + mapOf(
+                -65535L to "grease_neg",
+                -257L to 0L,
+                256L to byteArrayOf(1),
+                65535L to true
+            )
+        )
+        val greaseParsed = HybridQrParser.parse("FIDO:/" + HybridQrGenerator.encodeDigitPayload(greaseCbor))
+        assertNotNull(greaseParsed)
+        assertArrayEquals(compressedPub, greaseParsed!!.publicKey)
+        assertArrayEquals(secret, greaseParsed.secret)
+    }
 }

@@ -1,6 +1,9 @@
 package io.github.gn998.librecable.credential
 
+import android.Manifest
 import android.app.Activity
+import android.bluetooth.BluetoothAdapter
+import android.bluetooth.BluetoothManager
 import android.content.Intent
 import android.content.pm.Signature
 import android.content.pm.SigningInfo
@@ -14,7 +17,9 @@ import android.service.credentials.CredentialProviderService.EXTRA_CREATE_CREDEN
 import android.service.credentials.CredentialProviderService.EXTRA_CREATE_CREDENTIAL_REQUEST
 import android.service.credentials.CredentialProviderService.EXTRA_GET_CREDENTIAL_EXCEPTION
 import android.service.credentials.CredentialProviderService.EXTRA_GET_CREDENTIAL_REQUEST
+import android.view.ViewGroup
 import android.view.WindowManager
+import android.widget.TextView
 import androidx.credentials.CreateCredentialRequest
 import androidx.credentials.CreateCredentialResponse
 import androidx.credentials.CreatePublicKeyCredentialRequest
@@ -57,6 +62,8 @@ import io.github.gn998.librecable.core.ctap.model.Ctap2Request
 import io.github.gn998.librecable.core.ctap.model.Ctap2Response
 import io.github.gn998.librecable.core.ctap.model.CtapStatus
 import io.github.gn998.librecable.core.security.CryptoUtils
+import io.github.gn998.librecable.core.session.BridgeForegroundService
+import io.github.gn998.librecable.core.transport.noise.CryptoHelper
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.yield
@@ -678,6 +685,120 @@ class CredentialDelegationContractTest {
         } finally {
             shadowCm.setDefaultNetworkActive(true)
             controller.destroy()
+        }
+    }
+
+    private fun collectSheetTexts(activity: Activity): List<String> {
+        val texts = mutableListOf<String>()
+        fun traverse(group: ViewGroup) {
+            for (i in 0 until group.childCount) {
+                when (val child = group.getChildAt(i)) {
+                    is TextView -> texts.add(child.text.toString())
+                    is ViewGroup -> traverse(child)
+                }
+            }
+        }
+        traverse(activity.findViewById(android.R.id.content))
+        return texts
+    }
+
+    @Test
+    fun fidoQrScanActivity_rejectsMalformedQrBeforeStartingForegroundService() {
+        val cm = app.getSystemService(ConnectivityManager::class.java)
+        val shadowCm = Shadows.shadowOf(cm)
+        val btAdapter = checkNotNull(app.getSystemService(BluetoothManager::class.java)?.adapter)
+        val shadowApp = Shadows.shadowOf(app)
+
+        // Grant BLE permissions and enable Bluetooth to verify malformed keys still fail closed before FGS promotion
+        shadowApp.grantPermissions(Manifest.permission.BLUETOOTH_ADVERTISE, Manifest.permission.BLUETOOTH_CONNECT)
+        Shadows.shadowOf(btAdapter).apply {
+            setEnabled(true)
+            setState(BluetoothAdapter.STATE_ON)
+        }
+        shadowCm.setDefaultNetworkActive(false)
+
+        try {
+            val validUri = HybridQrGenerator.generateQrSession(operationHint = "mc").fidoUri
+            val offCurvePub = (1..32).map { x ->
+                ByteArray(33).apply {
+                    this[0] = 0x02
+                    this[32] = x.toByte()
+                }
+            }.first { candidate ->
+                runCatching { CryptoHelper.decompressECKey(candidate) }.isFailure
+            }
+            val offCurveCbor = CtapCodec.SimpleCbor.write(
+                mapOf(0L to offCurvePub, 1L to ByteArray(16) { 1 }, 2L to 2L)
+            )
+            val offCurveUri = "FIDO:/" + HybridQrGenerator.encodeDigitPayload(offCurveCbor)
+            val signedChunkUri = "FIDO:/+" + validUri.substring("FIDO:/".length + 1)
+            val oversizedUri = "FIDO:/" + "0".repeat(4097)
+
+            for (malformedUri in listOf(offCurveUri, signedChunkUri, oversizedUri)) {
+                val intent = Intent(Intent.ACTION_VIEW, Uri.parse(malformedUri))
+                val controller = Robolectric.buildActivity(FidoQrScanActivity::class.java, intent).create()
+                try {
+                    val activity = controller.get()
+                    assertFalse(activity.isFinishing)
+                    assertTrue("Invalid FIDO QR code." in collectSheetTexts(activity))
+                    assertNull(shadowApp.nextStartedService)
+                } finally {
+                    controller.destroy()
+                }
+            }
+        } finally {
+            shadowCm.setDefaultNetworkActive(true)
+            shadowApp.denyPermissions(Manifest.permission.BLUETOOTH_ADVERTISE, Manifest.permission.BLUETOOTH_CONNECT)
+        }
+    }
+
+    @Test
+    fun fidoQrScanActivity_deduplicatesCaseNormalizedUriAndReplacesActiveSession() {
+        val cm = app.getSystemService(ConnectivityManager::class.java)
+        val shadowCm = Shadows.shadowOf(cm)
+        val btAdapter = checkNotNull(app.getSystemService(BluetoothManager::class.java)?.adapter)
+        val shadowApp = Shadows.shadowOf(app)
+
+        shadowApp.grantPermissions(Manifest.permission.BLUETOOTH_ADVERTISE, Manifest.permission.BLUETOOTH_CONNECT)
+        Shadows.shadowOf(btAdapter).apply {
+            setEnabled(true)
+            setState(BluetoothAdapter.STATE_ON)
+        }
+        // Keep ConnectivityManager offline so session startup never issues live external WebSocket requests
+        shadowCm.setDefaultNetworkActive(false)
+
+        val mcSession = HybridQrGenerator.generateQrSession(operationHint = "mc")
+        val gaSession = HybridQrGenerator.generateQrSession(operationHint = "ga")
+        val lowerMcIntent = Intent(Intent.ACTION_VIEW, Uri.parse(mcSession.fidoUri.lowercase()))
+        val controller = Robolectric.buildActivity(FidoQrScanActivity::class.java, lowerMcIntent).create()
+
+        try {
+            val activity = controller.get()
+            assertTrue("Create Passkey on Nearby Device" in collectSheetTexts(activity))
+            val firstStarted = checkNotNull(shadowApp.nextStartedService)
+            assertEquals(BridgeForegroundService::class.java.name, firstStarted.component?.className)
+            assertNull(shadowApp.nextStartedService)
+
+            // Ignore duplicate singleTop intent differing only in scheme case so active prompts are not restarted
+            controller.newIntent(Intent(Intent.ACTION_VIEW, Uri.parse(mcSession.fidoUri)))
+            assertFalse(activity.isFinishing)
+            assertNull(shadowApp.nextStartedService)
+
+            // Replace active session cleanly when a distinct valid FIDO:/ URI arrives
+            controller.newIntent(Intent(Intent.ACTION_VIEW, Uri.parse(gaSession.fidoUri)))
+            assertTrue("Sign In on Nearby Device" in collectSheetTexts(activity))
+            val secondStarted = checkNotNull(shadowApp.nextStartedService)
+            assertEquals(BridgeForegroundService::class.java.name, secondStarted.component?.className)
+            assertNull(shadowApp.nextStartedService)
+
+            // Abort active session without starting a new FGS if a subsequent singleTop intent is malformed
+            controller.newIntent(Intent(Intent.ACTION_VIEW, Uri.parse("FIDO:/99999999999999999")))
+            assertTrue("Invalid FIDO QR code." in collectSheetTexts(activity))
+            assertNull(shadowApp.nextStartedService)
+        } finally {
+            controller.destroy()
+            shadowCm.setDefaultNetworkActive(true)
+            shadowApp.denyPermissions(Manifest.permission.BLUETOOTH_ADVERTISE, Manifest.permission.BLUETOOTH_CONNECT)
         }
     }
 }
