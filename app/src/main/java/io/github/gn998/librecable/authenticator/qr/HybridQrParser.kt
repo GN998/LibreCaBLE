@@ -15,31 +15,54 @@ package io.github.gn998.librecable.authenticator.qr
 
 import io.github.gn998.librecable.core.ctap.codec.CtapCodec
 import io.github.gn998.librecable.core.security.TunnelConfigManager
+import io.github.gn998.librecable.core.transport.noise.CryptoHelper
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
 // Parse FIDO caBLE v2 (CTAP 2.3 / PXP v1.0) URI and QR code payloads
 object HybridQrParser {
 
+    private const val CANONICAL_PREFIX = "FIDO:/"
+    // Bound digit payload to ISO/IEC 18004 Version 40 QR capacity to prevent main-thread DoS on exported BROWSABLE intents
+    private const val MAX_DIGIT_PAYLOAD_LENGTH = 4096
+
     // Map remaining byte count (0..6) to required base-10 digit count per PXP v1.0 §5.1
     private val PARTIAL_CHUNK_DIGITS = intArrayOf(0, 3, 5, 8, 10, 13, 15)
+
+    // Validate bounded ASCII FIDO:/ scheme and base-10 digits per PXP v1.0 §5.1, returning canonical uppercase URI
+    internal fun normalizeUri(uriString: String): String? {
+        if (uriString.length !in (CANONICAL_PREFIX.length + 1)..(CANONICAL_PREFIX.length + MAX_DIGIT_PAYLOAD_LENGTH)) {
+            return null
+        }
+        for (i in CANONICAL_PREFIX.indices) {
+            val ch = uriString[i]
+            if (ch.code >= 0x80 || ch.uppercaseChar() != CANONICAL_PREFIX[i]) return null
+        }
+        for (i in CANONICAL_PREFIX.length until uriString.length) {
+            if (uriString[i] !in '0'..'9') return null
+        }
+        return if (uriString.startsWith(CANONICAL_PREFIX)) {
+            uriString
+        } else {
+            CANONICAL_PREFIX + uriString.substring(CANONICAL_PREFIX.length)
+        }
+    }
 
     // Parse a FIDO URI string (FIDO:/...) into a HybridQrData instance
     fun parse(uriString: String): HybridQrData? {
         try {
-            val prefix = "fido:/"
-            if (!uriString.startsWith(prefix, ignoreCase = true)) {
-                return null
-            }
+            val normalizedUri = normalizeUri(uriString) ?: return null
 
-            val encoded = uriString.substring(prefix.length)
+            val encoded = normalizedUri.substring(CANONICAL_PREFIX.length)
             val cborBytes = decodeDigitPayload(encoded) ?: return null
 
             val cborMap = CtapCodec.SimpleCbor.read(cborBytes) as? Map<*, *> ?: return null
 
             // Query Long keys directly since SimpleCbor always deserializes unsigned integers as Long.
-            // Enforce exact 16-byte QR secret length per CTAP 2.3 §11.5.1 & PXP v1.0 §5.3.1 (publicKey is validated during SEC1 decompression).
+            // Validate 33-byte SEC1 P-256 public key on-curve and 16-byte QR secret synchronously per CTAP 2.3 §11.5.1 & PXP v1.0 §5.3.1
+            // so malformed keys fail closed before FidoQrScanActivity promotes BridgeForegroundService.
             val publicKey = cborMap[0L] as? ByteArray ?: return null
+            CryptoHelper.decompressECKey(publicKey)
             val secret = (cborMap[1L] as? ByteArray)?.takeIf { it.size == 16 } ?: return null
 
             // Enforce mandatory unsigned numAssignedDomains (Key 2) per CTAP 2.3 §11.5.1 & PXP v1.0 §5.3.1.
@@ -91,6 +114,8 @@ object HybridQrParser {
     // Decode 17-digit base-10 chunks into little-endian 7-byte CBOR blocks per PXP v1.0 §5.1
     private fun decodeDigitPayload(encoded: String): ByteArray? {
         val length = encoded.length
+        // Reject empty payloads, leading signs, and non-ASCII Unicode digits accepted by String.toLongOrNull()
+        if (length !in 1..MAX_DIGIT_PAYLOAD_LENGTH || encoded.any { it !in '0'..'9' }) return null
         val fullBlocks = length / 17
         val remainder = length % 17
 
