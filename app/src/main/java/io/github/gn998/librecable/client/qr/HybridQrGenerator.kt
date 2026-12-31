@@ -74,35 +74,20 @@ object HybridQrGenerator {
      * Encode raw CBOR bytes into 17-digit base-10 chunks (7 bytes per chunk, little-endian)
      * per PXP §5.1 digitEncode specification.
      */
-    internal fun encodeDigitPayload(data: ByteArray): String {
-        val sb = StringBuilder((data.size / 7 + 1) * 17)
+    internal fun encodeDigitPayload(data: ByteArray): String = buildString((data.size / 7 + 1) * 17) {
         val buffer = ByteBuffer.allocate(8).order(ByteOrder.LITTLE_ENDIAN)
-
-        val fullChunks = data.size / 7
-        for (i in 0 until fullChunks) {
+        for (offset in data.indices step 7) {
+            val chunkLen = minOf(7, data.size - offset)
+            val digits = if (chunkLen == 7) 17 else PARTIAL_CHUNK_DIGITS[chunkLen]
             buffer.clear()
-            buffer.put(data, i * 7, 7)
-            buffer.put(0.toByte())
-            buffer.flip()
-            val unsignedStr = java.lang.Long.toUnsignedString(buffer.long)
-            repeat(17 - unsignedStr.length) { sb.append('0') }
-            sb.append(unsignedStr)
-        }
-
-        val remainder = data.size % 7
-        if (remainder > 0) {
-            val digits = PARTIAL_CHUNK_DIGITS[remainder]
-            buffer.clear()
-            buffer.put(data, fullChunks * 7, remainder)
+            buffer.put(data, offset, chunkLen)
+            // Zero-pad upper bytes so prior 7-byte chunks do not pollute a trailing partial block
             while (buffer.hasRemaining()) {
                 buffer.put(0.toByte())
             }
-            buffer.flip()
-            val unsignedStr = java.lang.Long.toUnsignedString(buffer.long)
-            repeat(digits - unsignedStr.length) { sb.append('0') }
-            sb.append(unsignedStr)
+            val unsignedStr = buffer.getLong(0).toULong().toString()
+            repeat(digits - unsignedStr.length) { append('0') }
+            append(unsignedStr)
         }
-
-        return sb.toString()
     }
 }
