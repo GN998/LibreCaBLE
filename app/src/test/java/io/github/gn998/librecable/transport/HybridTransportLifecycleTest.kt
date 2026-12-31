@@ -21,13 +21,21 @@ import android.os.ParcelUuid
 import io.github.gn998.librecable.authenticator.qr.HybridQrParser
 import io.github.gn998.librecable.authenticator.transport.DualPxpChannel
 import io.github.gn998.librecable.authenticator.transport.TransportManager
+import io.github.gn998.librecable.authenticator.transport.ble.AuthenticatorL2capChannel
 import io.github.gn998.librecable.authenticator.transport.ble.HybridBleAdvertiser
+import io.github.gn998.librecable.client.ctap.ClientCtapCodec
 import io.github.gn998.librecable.client.qr.HybridQrGenerator
 import io.github.gn998.librecable.client.transport.ClientTransportManager
+import io.github.gn998.librecable.client.transport.ble.ClientL2capChannel
 import io.github.gn998.librecable.client.transport.ble.HybridBleScanner
+import io.github.gn998.librecable.client.transport.noise.ClientNoiseSession
+import io.github.gn998.librecable.core.ctap.codec.CtapCodec
 import io.github.gn998.librecable.core.ctap.model.Ctap2Request
 import io.github.gn998.librecable.core.ctap.model.Ctap2Response
 import io.github.gn998.librecable.core.ctap.model.CtapStatus
+import io.github.gn998.librecable.core.security.CryptoUtils
+import io.github.gn998.librecable.core.transport.PxpDataChannel
+import io.github.gn998.librecable.core.transport.noise.CryptoHelper
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.test.runTest
@@ -46,6 +54,7 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.Implementation
 import org.robolectric.annotation.Implements
 import org.robolectric.shadow.api.Shadow
+import java.io.DataOutputStream
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
@@ -54,6 +63,7 @@ import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
@@ -665,5 +675,331 @@ class HybridTransportLifecycleTest {
             "Authenticator session did not terminate cleanly after client typeShutdown (0x00)",
             authTerminated.await(5, TimeUnit.SECONDS)
         )
+    }
+
+    /**
+     * Drive a raw Noise KNpsk0 initiator over LoopbackRadio L2CAP so multi-frame keep-alive,
+     * concurrent 0x06 busy replies, and malformed PXP frames can be tested without single-shot client auto-close.
+     */
+    private fun withRawL2capNoiseClient(
+        adapter: BluetoothAdapter,
+        authManager: TransportManager,
+        onCtapRequest: suspend (ByteArray) -> ByteArray,
+        block: (
+            postHandshake: ByteArray,
+            inbound: LinkedBlockingQueue<ByteArray>,
+            sendEncrypted: (ByteArray) -> Unit,
+            closeClient: () -> Unit
+        ) -> Unit
+    ) {
+        val qrSession = HybridQrGenerator.generateQrSession(operationHint = "ga", supportBleL2cap = true)
+        val parsedQr = checkNotNull(HybridQrParser.parse(qrSession.fidoUri))
+        val eidKey = CryptoHelper.hkdf(qrSession.qrSecret, ByteArray(0), byteArrayOf(1, 0, 0, 0), 64)
+
+        val inbound = LinkedBlockingQueue<ByteArray>()
+        val handshakeReady = CountDownLatch(1)
+        val channelRef = AtomicReference<ClientL2capChannel?>(null)
+        lateinit var clientNoise: ClientNoiseSession
+
+        val scanner = HybridBleScanner(::newScanner, { adapter })
+        assertTrue(
+            scanner.startScanning(
+                eidKey = eidKey,
+                onAdvertMatched = { advert ->
+                    val psk = CryptoHelper.hkdf(qrSession.qrSecret, advert.plaintext, byteArrayOf(3, 0, 0, 0), 32)
+                    clientNoise = ClientNoiseSession(
+                        identityPrivateKey = qrSession.identityPrivateKey,
+                        uncompressedIdentityPubKey = qrSession.uncompressedIdentityPublicKey
+                    )
+                    lateinit var ch: ClientL2capChannel
+                    ch = ClientL2capChannel(
+                        device = checkNotNull(advert.bluetoothDevice),
+                        psm = checkNotNull(advert.serverPsm),
+                        onConnected = {
+                            val hello = synchronized(clientNoise) { clientNoise.startHandshakeAndBuildClientHello(psk) }
+                            ch.sendFrame(hello)
+                        },
+                        onMessageReceived = { frame ->
+                            val decrypted = synchronized(clientNoise) {
+                                if (!clientNoise.isHandshakeComplete) {
+                                    clientNoise.processServerHello(frame)
+                                    null
+                                } else {
+                                    clientNoise.decrypt(frame)
+                                }
+                            }
+                            if (decrypted != null) {
+                                inbound.put(decrypted)
+                                handshakeReady.countDown()
+                            }
+                        },
+                        onConnectFailed = {},
+                        onDisconnected = {}
+                    )
+                    channelRef.set(ch)
+                    ch.connect()
+                }
+            )
+        )
+
+        try {
+            authManager.startSession(
+                peerPublicKey = parsedQr.publicKey,
+                psk = parsedQr.secret,
+                domainId = parsedQr.tunnelServerId,
+                supportedTransports = parsedQr.supportedTransports,
+                onRequestReceived = onCtapRequest
+            )
+            assertTrue("Timed out awaiting Noise post-handshake frame", handshakeReady.await(5, TimeUnit.SECONDS))
+            val postHandshake = checkNotNull(inbound.poll(5, TimeUnit.SECONDS))
+            val channel = checkNotNull(channelRef.get())
+            block(
+                postHandshake,
+                inbound,
+                { plain -> synchronized(clientNoise) { channel.sendFrame(clientNoise.encrypt(plain)) } },
+                { channel.close() }
+            )
+        } finally {
+            scanner.stopScanning()
+            channelRef.get()?.cancel()
+            authManager.stopSession()
+        }
+    }
+
+    @Test
+    fun interactiveCeremony_completesEndToEndAndTerminatesImmediatelyOnClientShutdown() {
+        val adapter = newAdapter()
+        val authTerminated = CountDownLatch(1)
+        val authStatuses = CopyOnWriteArrayList<String>()
+        val authManager = TransportManager(
+            bleAdvertiser = HybridBleAdvertiser(::newAdvertiser, { adapter }),
+            adapterProvider = { adapter },
+            isNetworkAvailable = { false }
+        ).apply {
+            onStatusUpdate = authStatuses::add
+            onSessionTerminated = { authTerminated.countDown() }
+        }.also(activeAuthManagers::add)
+
+        val peerConnected = CountDownLatch(1)
+        val clientManager = ClientTransportManager(
+            bleScanner = HybridBleScanner(::newScanner, { adapter })
+        ).apply {
+            onPeerConnected = { peerConnected.countDown() }
+        }.also(activeClientManagers::add)
+
+        val qrSession = HybridQrGenerator.generateQrSession(operationHint = "ga", supportBleL2cap = true)
+        val parsedQr = checkNotNull(HybridQrParser.parse(qrSession.fidoUri))
+        val rpIdHash = CryptoUtils.sha256("example.com".toByteArray(Charsets.UTF_8))
+        val credId = byteArrayOf(0x0A, 0x0B, 0x0C, 0x0D)
+        val signature = byteArrayOf(0x30, 0x04, 0x01, 0x02, 0x03, 0x04)
+
+        val clientFinished = CountDownLatch(1)
+        val clientResponse = AtomicReference<Ctap2Response?>(null)
+        val clientError = AtomicReference<String?>(null)
+
+        clientManager.startClientSession(
+            qrSession = qrSession,
+            ctapRequest = Ctap2Request.GetAssertion(
+                rpId = "example.com",
+                clientDataHash = ByteArray(32) { 0x44 },
+                userVerification = "required"
+            ),
+            onSuccess = { resp ->
+                clientResponse.set(resp)
+                clientFinished.countDown()
+            },
+            onError = { err ->
+                clientError.set(err)
+                clientFinished.countDown()
+            }
+        )
+
+        authManager.startSession(
+            peerPublicKey = parsedQr.publicKey,
+            psk = parsedQr.secret,
+            domainId = parsedQr.tunnelServerId,
+            supportedTransports = parsedQr.supportedTransports
+        ) { rawReq ->
+            val decoded = CtapCodec.decodeRequest(rawReq) as Ctap2Request.GetAssertion
+            assertEquals("example.com", decoded.rpId)
+            CtapCodec.encodeResponse(
+                Ctap2Response.GetAssertionResponse(
+                    credentialId = credId,
+                    authenticatorData = rpIdHash + byteArrayOf(0x05, 0, 0, 0, 1),
+                    signature = signature
+                )
+            )
+        }
+
+        assertTrue(peerConnected.await(5, TimeUnit.SECONDS))
+        assertTrue(clientFinished.await(5, TimeUnit.SECONDS))
+        assertNull(clientError.get())
+        val assertion = clientResponse.get() as Ctap2Response.GetAssertionResponse
+        assertArrayEquals(credId, assertion.credentialId)
+        assertArrayEquals(signature, assertion.signature)
+
+        // Verify client typeShutdown (0x00) closes the authenticator session immediately without waiting for the 3s fallback timer
+        assertTrue(authTerminated.await(1_500, TimeUnit.MILLISECONDS))
+        assertTrue("Completed" in authStatuses)
+    }
+
+    @Test
+    fun silentPreFlightProbe_keepsChannelOpenForSubsequentInteractiveGetAssertion() {
+        val adapter = newAdapter()
+        val authTerminated = CountDownLatch(1)
+        val authManager = TransportManager(
+            bleAdvertiser = HybridBleAdvertiser(::newAdvertiser, { adapter }),
+            adapterProvider = { adapter },
+            isNetworkAvailable = { false }
+        ).apply {
+            onSessionTerminated = { authTerminated.countDown() }
+        }.also(activeAuthManagers::add)
+
+        val rpIdHash = CryptoUtils.sha256("example.com".toByteArray(Charsets.UTF_8))
+        val credId = byteArrayOf(0x11, 0x22, 0x33, 0x44)
+
+        withRawL2capNoiseClient(
+            adapter = adapter,
+            authManager = authManager,
+            onCtapRequest = { rawReq ->
+                val req = CtapCodec.decodeRequest(rawReq) as Ctap2Request.GetAssertion
+                if (!req.userPresence) {
+                    byteArrayOf(CtapStatus.ERR_NO_CREDENTIALS)
+                } else {
+                    CtapCodec.encodeResponse(
+                        Ctap2Response.GetAssertionResponse(
+                            credentialId = credId,
+                            authenticatorData = rpIdHash + byteArrayOf(0x05, 0, 0, 0, 2),
+                            signature = byteArrayOf(0x30, 0x02, 0x09, 0x09)
+                        )
+                    )
+                }
+            }
+        ) { postHandshake, inbound, sendEncrypted, closeClient ->
+            val getInfoBytes = (CtapCodec.SimpleCbor.read(postHandshake) as Map<*, *>)[1L] as ByteArray
+            val silentReq = Ctap2Request.GetAssertion(
+                rpId = "example.com",
+                clientDataHash = ByteArray(32) { 0x55 },
+                userVerification = "required",
+                userPresence = false
+            )
+            val silentCmd = ClientCtapCodec.encodeRequest(silentReq, getInfoBytes)
+            sendEncrypted(byteArrayOf(0x01) + silentCmd.payload)
+
+            assertArrayEquals(
+                byteArrayOf(0x01, CtapStatus.ERR_NO_CREDENTIALS),
+                checkNotNull(inbound.poll(5, TimeUnit.SECONDS))
+            )
+            // Wait past the 360ms error teardown window to verify up=false probes keep the tunnel open per CTAP 2.3 §6.2.2
+            assertFalse(authTerminated.await(450, TimeUnit.MILLISECONDS))
+
+            val interactiveCmd = ClientCtapCodec.encodeRequest(silentReq.copy(userPresence = true), getInfoBytes)
+            sendEncrypted(byteArrayOf(0x01) + interactiveCmd.payload)
+
+            val rawReply = checkNotNull(inbound.poll(5, TimeUnit.SECONDS))
+            assertEquals(0x01, rawReply[0].toInt() and 0xFF)
+            val parsed = ClientCtapCodec.decodeResponse(
+                0x02,
+                rawReply.copyOfRange(1, rawReply.size),
+                interactiveCmd
+            ) as Ctap2Response.GetAssertionResponse
+            assertArrayEquals(credId, parsed.credentialId)
+
+            sendEncrypted(byteArrayOf(0x00))
+            closeClient()
+            assertTrue(authTerminated.await(1_500, TimeUnit.MILLISECONDS))
+        }
+    }
+
+    @Test
+    fun transportGuardrails_rejectBusyOverlapInvalidPxpFramesAndOutOfBoundsL2capLengths() {
+        val adapter = newAdapter()
+
+        // 1. Overlapping CTAP requests: return 0x06 ERR_CHANNEL_BUSY without desynchronizing AES-GCM write nonces, then reject 0x03 typeJSON
+        val firstEntered = CountDownLatch(1)
+        val releaseFirst = CompletableDeferred<ByteArray>()
+        val busySessionTerminated = CountDownLatch(1)
+        val authManager = TransportManager(
+            bleAdvertiser = HybridBleAdvertiser(::newAdvertiser, { adapter }),
+            adapterProvider = { adapter },
+            isNetworkAvailable = { false }
+        ).apply {
+            onSessionTerminated = { busySessionTerminated.countDown() }
+        }.also(activeAuthManagers::add)
+
+        withRawL2capNoiseClient(
+            adapter = adapter,
+            authManager = authManager,
+            onCtapRequest = {
+                firstEntered.countDown()
+                releaseFirst.await()
+            }
+        ) { _, inbound, sendEncrypted, _ ->
+            sendEncrypted(byteArrayOf(0x01, 0x04))
+            assertTrue(firstEntered.await(5, TimeUnit.SECONDS))
+
+            sendEncrypted(byteArrayOf(0x01, 0x0B))
+            assertArrayEquals(
+                byteArrayOf(0x01, CtapStatus.ERR_CHANNEL_BUSY),
+                checkNotNull(inbound.poll(5, TimeUnit.SECONDS))
+            )
+
+            releaseFirst.complete(byteArrayOf(CtapStatus.SUCCESS))
+            assertArrayEquals(
+                byteArrayOf(0x01, CtapStatus.SUCCESS),
+                checkNotNull(inbound.poll(5, TimeUnit.SECONDS))
+            )
+
+            // Abort immediately on unadvertised 0x03 (typeJSON) frame per CTAP 2.3 §11.5.1.2 / PXP v1.0 §6.2
+            sendEncrypted(byteArrayOf(0x03, 0x7B, 0x7D))
+            assertTrue(busySessionTerminated.await(5, TimeUnit.SECONDS))
+        }
+
+        // 2. Oversized 0x00 shutdown frame (> 1 byte) must abort the session rather than closing cleanly
+        val badShutdownTerminated = CountDownLatch(1)
+        val statuses = CopyOnWriteArrayList<String>()
+        val shutdownManager = TransportManager(
+            bleAdvertiser = HybridBleAdvertiser(::newAdvertiser, { adapter }),
+            adapterProvider = { adapter },
+            isNetworkAvailable = { false }
+        ).apply {
+            onStatusUpdate = statuses::add
+            onSessionTerminated = { badShutdownTerminated.countDown() }
+        }.also(activeAuthManagers::add)
+
+        withRawL2capNoiseClient(
+            adapter = adapter,
+            authManager = shutdownManager,
+            onCtapRequest = { byteArrayOf(CtapStatus.SUCCESS) }
+        ) { _, _, sendEncrypted, _ ->
+            sendEncrypted(byteArrayOf(0x00, 0x01))
+            assertTrue(badShutdownTerminated.await(5, TimeUnit.SECONDS))
+            assertTrue(statuses.any { it.startsWith("Error:") })
+        }
+
+        // 3. Enforce L2CAP 4-byte length prefix bounds (1..1 MiB) before buffer allocation per PXP v1.0 §6.1.2 & §6.2
+        for (badLength in listOf(0, -1, PxpDataChannel.MAX_FRAME_BYTES + 1)) {
+            val disconnected = CountDownLatch(1)
+            val receivedFrames = AtomicInteger(0)
+            val l2capServer = AuthenticatorL2capChannel(
+                adapterProvider = { adapter },
+                onMessageReceived = { receivedFrames.incrementAndGet() },
+                onDisconnected = { disconnected.countDown() }
+            )
+            val psm = checkNotNull(l2capServer.startServer())
+            val rawClient = Shadow.newInstanceOf(BluetoothDevice::class.java).createInsecureL2capChannel(psm)
+            try {
+                rawClient.connect()
+                DataOutputStream(rawClient.outputStream).apply {
+                    writeInt(badLength)
+                    flush()
+                }
+                assertTrue("Server did not disconnect on invalid L2CAP length $badLength", disconnected.await(5, TimeUnit.SECONDS))
+                assertEquals(0, receivedFrames.get())
+            } finally {
+                runCatching { rawClient.close() }
+                l2capServer.cancel()
+            }
+        }
     }
 }

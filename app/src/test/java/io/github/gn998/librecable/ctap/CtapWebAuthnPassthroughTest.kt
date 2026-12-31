@@ -17,9 +17,18 @@ import io.github.gn998.librecable.core.ctap.model.CtapStatus
 import io.github.gn998.librecable.core.ctap.model.PrfExtensionInput
 import io.github.gn998.librecable.core.security.CryptoUtils
 import io.github.gn998.librecable.core.security.DomainDerivation
+import io.github.gn998.librecable.core.security.toFixedLengthBytes
 import io.github.gn998.librecable.core.transport.noise.CryptoHelper
 import io.github.gn998.librecable.core.transport.noise.NoiseCrypter
+import java.math.BigInteger
 import java.security.GeneralSecurityException
+import java.security.KeyFactory
+import java.security.KeyPairGenerator
+import java.security.interfaces.ECPublicKey
+import java.security.interfaces.RSAPublicKey
+import java.security.spec.ECGenParameterSpec
+import java.security.spec.RSAPublicKeySpec
+import java.security.spec.X509EncodedKeySpec
 import javax.crypto.Cipher
 import org.json.JSONArray
 import org.json.JSONException
@@ -734,5 +743,236 @@ class CtapWebAuthnPassthroughTest {
         assertThrows(JSONException::class.java) {
             ClientWebAuthnAssembler.prepareMakeCredential(badAlgJson, "https://example.com", ByteArray(32) { 1 })
         }
+    }
+
+    @Test
+    fun clientCodecAndAssembler_negotiatePeerCapabilitiesAndEncodeStandardSpkiKeys() {
+        val hash = ByteArray(32) { 0x12 }
+        val rpIdHash = CryptoUtils.sha256("example.com".toByteArray(Charsets.UTF_8))
+        val credId = ByteArray(16) { (it + 1).toByte() }
+
+        // Simulate a roaming security key without rk/uv/prf that restricts algorithms and reports unsorted transports
+        val restrictedInfoMap = AuthenticatorInfo.toCborMap(
+            AuthenticatorInfo.getInfo().copy(
+                extensions = emptyList(),
+                options = mapOf("plat" to false, "rk" to false, "uv" to false, "up" to true),
+                algorithms = listOf(
+                    mapOf("type" to "public-key", "alg" to -7L),
+                    mapOf("type" to "public-key", "alg" to -35L),
+                    mapOf("type" to "public-key", "alg" to -36L),
+                    mapOf("type" to "public-key", "alg" to -8L),
+                    mapOf("type" to "public-key", "alg" to -257L)
+                )
+            )
+        ) + (9L to listOf("usb", "usb", "", "ble"))
+        val restrictedInfoBytes = CtapCodec.SimpleCbor.write(restrictedInfoMap)
+
+        val baseMc = Ctap2Request.MakeCredential(
+            clientDataHash = hash,
+            rpId = "example.com",
+            rpName = "Example",
+            userId = byteArrayOf(1, 2, 3),
+            userName = "alice",
+            userDisplayName = "Alice",
+            pubKeyCredParams = listOf(
+                mapOf("type" to "public-key", "alg" to -65535L),
+                mapOf("type" to "public-key", "alg" to -7L)
+            ),
+            residentKey = "preferred",
+            userVerification = "preferred"
+        )
+
+        // Fail fast with 0x2B when rk or uv is "required" but unsupported, and 0x26 when Key 10 has no common algorithm
+        assertEquals(
+            CtapStatus.ERR_UNSUPPORTED_OPTION,
+            assertThrows(CtapCodecException::class.java) {
+                ClientCtapCodec.encodeRequest(baseMc.copy(residentKey = "required"), restrictedInfoBytes)
+            }.statusCode
+        )
+        assertEquals(
+            CtapStatus.ERR_UNSUPPORTED_OPTION,
+            assertThrows(CtapCodecException::class.java) {
+                ClientCtapCodec.encodeRequest(baseMc.copy(userVerification = "required"), restrictedInfoBytes)
+            }.statusCode
+        )
+        assertEquals(
+            CtapStatus.ERR_UNSUPPORTED_OPTION,
+            assertThrows(CtapCodecException::class.java) {
+                ClientCtapCodec.encodeRequest(
+                    Ctap2Request.GetAssertion(rpId = "example.com", clientDataHash = hash, userVerification = "required"),
+                    restrictedInfoBytes
+                )
+            }.statusCode
+        )
+        assertEquals(
+            CtapStatus.ERR_UNSUPPORTED_ALGORITHM,
+            assertThrows(CtapCodecException::class.java) {
+                ClientCtapCodec.encodeRequest(
+                    baseMc.copy(pubKeyCredParams = listOf(mapOf("type" to "public-key", "alg" to -65535L))),
+                    restrictedInfoBytes
+                )
+            }.statusCode
+        )
+
+        // Downgrade "preferred" rk/uv by omitting options map, filter algorithms against Key 10, and sort/deduplicate Key 9 transports
+        val negotiatedMc = ClientCtapCodec.encodeRequest(baseMc, restrictedInfoBytes)
+        assertFalse(negotiatedMc.effectiveRk)
+        assertFalse(negotiatedMc.requireUv)
+        assertEquals(listOf("ble", "hybrid", "usb"), negotiatedMc.peerTransports)
+
+        val mcWireMap = CtapCodec.SimpleCbor.read(
+            negotiatedMc.payload.copyOfRange(1, negotiatedMc.payload.size)
+        ) as Map<*, *>
+        assertFalse(mcWireMap.containsKey(7L))
+        assertEquals(listOf(mapOf("type" to "public-key", "alg" to -7L)), mcWireMap[4L])
+
+        val negotiatedGa = ClientCtapCodec.encodeRequest(
+            Ctap2Request.GetAssertion(rpId = "example.com", clientDataHash = hash, userVerification = "preferred"),
+            restrictedInfoBytes
+        )
+        val gaWireMap = CtapCodec.SimpleCbor.read(
+            negotiatedGa.payload.copyOfRange(1, negotiatedGa.payload.size)
+        ) as Map<*, *>
+        assertFalse(gaWireMap.containsKey(5L))
+
+        fun verifySpkiOutput(
+            coseAlg: Long,
+            coseKey: Map<Long, Any>,
+            jcaAlgorithm: String,
+            expectedSpki: ByteArray? = null,
+            expectedSize: Int? = null
+        ): ByteArray {
+            val authData = rpIdHash + byteArrayOf(0x41, 0, 0, 0, 1) + ByteArray(16) +
+                byteArrayOf(0x00, credId.size.toByte()) + credId + CtapCodec.SimpleCbor.write(coseKey)
+            val wireResp = byteArrayOf(CtapStatus.SUCCESS) + CtapCodec.SimpleCbor.write(
+                mapOf(1L to "none", 2L to authData, 3L to emptyMap<String, Any>())
+            )
+            val decoded = ClientCtapCodec.decodeResponse(0x01, wireResp, negotiatedMc)
+                as Ctap2Response.MakeCredentialResponse
+            val respObj = JSONObject(
+                ClientWebAuthnAssembler.buildMakeCredentialResponseJson(decoded, "{}".toByteArray(Charsets.UTF_8))
+            ).getJSONObject("response")
+
+            assertEquals(coseAlg, respObj.getLong("publicKeyAlgorithm"))
+            val transportsJson = respObj.getJSONArray("transports")
+            assertEquals(listOf("ble", "hybrid", "usb"), List(transportsJson.length()) { transportsJson.getString(it) })
+
+            val spkiBytes = CryptoUtils.decodeBase64Url(respObj.getString("publicKey"))
+            if (expectedSpki != null) assertArrayEquals(expectedSpki, spkiBytes)
+            if (expectedSize != null) assertEquals(expectedSize, spkiBytes.size)
+            assertNotNull(KeyFactory.getInstance(jcaAlgorithm).generatePublic(X509EncodedKeySpec(spkiBytes)))
+            return spkiBytes
+        }
+
+        // Verify EC2 (P-256, P-384, P-521) COSE_Key -> DER SPKI conversion per WebAuthn L3 §5.2.1.1 & §5.8.5
+        fun verifyEcCurve(crvId: Long, curveName: String, coordLen: Int, coseAlg: Long, spkiLen: Int) {
+            val kp = KeyPairGenerator.getInstance("EC").apply {
+                initialize(ECGenParameterSpec(curveName))
+            }.generateKeyPair()
+            val ecPub = kp.public as ECPublicKey
+            val coseMap = mapOf<Long, Any>(
+                1L to 2L,
+                3L to coseAlg,
+                -1L to crvId,
+                -2L to ecPub.w.affineX.toFixedLengthBytes(coordLen),
+                -3L to ecPub.w.affineY.toFixedLengthBytes(coordLen)
+            )
+            verifySpkiOutput(coseAlg, coseMap, "EC", expectedSpki = ecPub.encoded, expectedSize = spkiLen)
+        }
+        verifyEcCurve(crvId = 1L, curveName = "secp256r1", coordLen = 32, coseAlg = -7L, spkiLen = 91)
+        verifyEcCurve(crvId = 2L, curveName = "secp384r1", coordLen = 48, coseAlg = -35L, spkiLen = 120)
+        verifyEcCurve(crvId = 3L, curveName = "secp521r1", coordLen = 66, coseAlg = -36L, spkiLen = 158)
+
+        // Verify OKP Ed25519 (kty=1, crv=6, alg=-8) -> 44-byte RFC 8410 SPKI
+        val rawEd25519 = ByteArray(32) { (it + 7).toByte() }
+        val edSpki = verifySpkiOutput(
+            coseAlg = -8L,
+            coseKey = mapOf(1L to 1L, 3L to -8L, -1L to 6L, -2L to rawEd25519),
+            jcaAlgorithm = "Ed25519",
+            expectedSize = 44
+        )
+        assertArrayEquals(rawEd25519, edSpki.copyOfRange(12, 44))
+
+        // Verify RSA RS256 (kty=3, alg=-257) -> DER SPKI without stochastic prime-generation latency
+        val modulusBytes = ByteArray(256) { (0xA0 or (it and 0x1F)).toByte() }.apply {
+            this[0] = 0xD3.toByte()
+            this[lastIndex] = 0x01
+        }
+        val rsaPub = KeyFactory.getInstance("RSA").generatePublic(
+            RSAPublicKeySpec(BigInteger(1, modulusBytes), BigInteger.valueOf(65537L))
+        ) as RSAPublicKey
+        verifySpkiOutput(
+            coseAlg = -257L,
+            coseKey = mapOf(1L to 3L, 3L to -257L, -1L to modulusBytes, -2L to byteArrayOf(0x01, 0x00, 0x01)),
+            jcaAlgorithm = "RSA",
+            expectedSpki = rsaPub.encoded
+        )
+    }
+
+    @Test
+    fun simpleCbor_enforcesCanonicalKeyOrderDuplicateByteKeysAndDepthBounds() {
+        // Verify CTAP 2.3 §8 canonical map key sorting: Major Type (0 < 1 < 2 < 3), then shorter length, then unsigned lexical bytes
+        val unsortedMap = linkedMapOf<Any, Any>(
+            "aa" to 0L,
+            "b" to 0L,
+            byteArrayOf(0x00, 0x00) to 0L,
+            byteArrayOf(0xFF.toByte()) to 0L,
+            byteArrayOf(0x02) to 0L,
+            -100L to 0L,
+            -1L to 0L,
+            100L to 0L,
+            10L to 0L
+        )
+        val expectedCanonical = byteArrayOf(
+            0xA9.toByte(),
+            0x0A, 0x00,
+            0x18, 0x64, 0x00,
+            0x20, 0x00,
+            0x38, 0x63, 0x00,
+            0x41, 0x02, 0x00,
+            0x41, 0xFF.toByte(), 0x00,
+            0x42, 0x00, 0x00, 0x00,
+            0x61, 0x62, 0x00,
+            0x62, 0x61, 0x61, 0x00
+        )
+        assertArrayEquals(expectedCanonical, CtapCodec.SimpleCbor.write(unsortedMap))
+
+        // Reject duplicate scalar keys (including distinct ByteArray instances with equal content), trailing bytes, and indefinite lengths
+        val malformedPayloads = listOf(
+            byteArrayOf(0xA2.toByte(), 0x01, 0x01, 0x01, 0x02),
+            byteArrayOf(0xA2.toByte(), 0x42, 0x01, 0x02, 0x01, 0x42, 0x01, 0x02, 0x02),
+            byteArrayOf(0xA0.toByte(), 0x00),
+            byteArrayOf(0xBF.toByte(), 0xFF.toByte()),
+            byteArrayOf(0x9F.toByte(), 0xFF.toByte())
+        )
+        for (payload in malformedPayloads) {
+            for (strict in listOf(true, false)) {
+                assertEquals(
+                    CtapStatus.ERR_INVALID_CBOR,
+                    assertThrows(CtapCodecException::class.java) {
+                        CtapCodec.SimpleCbor.read(payload, strict = strict)
+                    }.statusCode
+                )
+            }
+        }
+
+        // Enforce 5-level strict request nesting ceiling and 8-level non-strict response nesting ceiling
+        fun nestedCborArray(levels: Int): ByteArray = ByteArray(levels) { 0x81.toByte() } + byteArrayOf(0x00)
+
+        assertNotNull(CtapCodec.SimpleCbor.read(nestedCborArray(5), strict = true))
+        assertEquals(
+            CtapStatus.ERR_INVALID_CBOR,
+            assertThrows(CtapCodecException::class.java) {
+                CtapCodec.SimpleCbor.read(nestedCborArray(6), strict = true)
+            }.statusCode
+        )
+        assertNotNull(CtapCodec.SimpleCbor.read(nestedCborArray(6), strict = false))
+        assertNotNull(CtapCodec.SimpleCbor.read(nestedCborArray(8), strict = false))
+        assertEquals(
+            CtapStatus.ERR_INVALID_CBOR,
+            assertThrows(CtapCodecException::class.java) {
+                CtapCodec.SimpleCbor.read(nestedCborArray(9), strict = false)
+            }.statusCode
+        )
     }
 }
