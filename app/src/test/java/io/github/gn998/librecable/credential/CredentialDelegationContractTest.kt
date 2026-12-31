@@ -84,6 +84,7 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows
 import org.robolectric.shadows.ShadowNetworkCapabilities
 import java.lang.reflect.Proxy
+import java.util.Locale
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.coroutines.Continuation
 import kotlin.coroutines.intrinsics.startCoroutineUninterceptedOrReturn
@@ -799,6 +800,43 @@ class CredentialDelegationContractTest {
             controller.destroy()
             shadowCm.setDefaultNetworkActive(true)
             shadowApp.denyPermissions(Manifest.permission.BLUETOOTH_ADVERTISE, Manifest.permission.BLUETOOTH_CONNECT)
+        }
+    }
+
+    @Test
+    fun privilegedAllowlist_certFingerprintHexFormat_emitsColonUppercaseIndependentOfLocale() {
+        val hexFormatField = PrivilegedAllowlist::class.java
+            .getDeclaredField("CERT_FINGERPRINT_HEX_FORMAT")
+            .apply { isAccessible = true }
+        val hexFormat = hexFormatField.get(PrivilegedAllowlist) as HexFormat
+
+        val digest = ByteArray(32) { i ->
+            when (i) {
+                0 -> 0x00
+                1 -> 0x09
+                2 -> 0x0A
+                3 -> 0x0F
+                4 -> 0x7F
+                5 -> 0x80.toByte()
+                30 -> 0xAB.toByte()
+                31 -> 0xFF.toByte()
+                else -> (i * 7).toByte()
+            }
+        }
+        val expected = digest.joinToString(":") { "%02X".format(Locale.ROOT, it) }
+
+        val previousLocale = Locale.getDefault()
+        try {
+            // Verify HexFormat output stays ASCII uppercase colon-separated under non-Latin case-mapping locales
+            Locale.setDefault(Locale.forLanguageTag("tr-TR"))
+            val formatted = digest.toHexString(hexFormat)
+            assertEquals(95, formatted.length)
+            assertEquals(expected, formatted)
+            assertFalse(formatted.startsWith(":"))
+            assertFalse(formatted.endsWith(":"))
+            assertEquals("", ByteArray(0).toHexString(hexFormat))
+        } finally {
+            Locale.setDefault(previousLocale)
         }
     }
 }

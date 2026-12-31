@@ -7,6 +7,9 @@ import io.github.gn998.librecable.client.transport.noise.ClientNoiseSession
 import io.github.gn998.librecable.core.ctap.codec.CtapCodec
 import io.github.gn998.librecable.core.security.DomainDerivation
 import io.github.gn998.librecable.core.security.TunnelConfigManager
+import io.github.gn998.librecable.core.security.hexToByteArray
+import io.github.gn998.librecable.core.security.toFixedLengthBytes
+import io.github.gn998.librecable.core.security.toHex
 import io.github.gn998.librecable.core.transport.noise.CryptoHelper
 import io.github.gn998.librecable.core.transport.noise.NoiseCrypter
 import org.junit.After
@@ -20,6 +23,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import java.math.BigInteger
 import java.security.GeneralSecurityException
 import javax.crypto.Cipher
 
@@ -340,5 +344,73 @@ class PxpCryptoAndDiscoveryTest {
         assertNotNull(greaseParsed)
         assertArrayEquals(compressedPub, greaseParsed!!.publicKey)
         assertArrayEquals(secret, greaseParsed.secret)
+    }
+
+    @Test
+    fun hybridQrGenerator_encodeDigitPayload_clearsBufferResidueAndMatchesPxpVectors() {
+        // Verify empty payload and PXP v1.0 §5.1 exact base-10 vectors (7B -> 17 digits, little-endian)
+        assertEquals("", HybridQrGenerator.encodeDigitPayload(ByteArray(0)))
+        assertEquals("0".repeat(17), HybridQrGenerator.encodeDigitPayload(ByteArray(7)))
+        assertEquals("72057594037927935", HybridQrGenerator.encodeDigitPayload(ByteArray(7) { 0xFF.toByte() }))
+        assertEquals("00513", HybridQrGenerator.encodeDigitPayload(byteArrayOf(0x01, 0x02)))
+
+        // Verify all 1..6 trailing partial-chunk max values and exact digit widths per PXP v1.0 §5.1
+        val expectedMaxByLen = mapOf(
+            1 to "255",
+            2 to "65535",
+            3 to "16777215",
+            4 to "4294967295",
+            5 to "1099511627775",
+            6 to "281474976710655"
+        )
+        for ((len, expectedMax) in expectedMaxByLen) {
+            assertEquals(expectedMax, HybridQrGenerator.encodeDigitPayload(ByteArray(len) { 0xFF.toByte() }))
+        }
+
+        // Guard against ByteBuffer reuse residue: a full 0xFF chunk must not pollute upper bytes of a 1..6B tail
+        val fullFfChunk = ByteArray(7) { 0xFF.toByte() }
+        val partialDigits = intArrayOf(0, 3, 5, 8, 10, 13, 15)
+        for (rem in 1..6) {
+            val digits = partialDigits[rem]
+            assertEquals(
+                "72057594037927935" + "0".repeat(digits),
+                HybridQrGenerator.encodeDigitPayload(fullFfChunk + ByteArray(rem))
+            )
+            val tailOne = ByteArray(rem).apply { this[0] = 0x01 }
+            assertEquals(
+                "72057594037927935" + "0".repeat(digits - 1) + "1",
+                HybridQrGenerator.encodeDigitPayload(fullFfChunk + tailOne)
+            )
+        }
+    }
+
+    @Test
+    fun cryptoUtils_toHexAndToFixedLengthBytes_preserveExactByteSemantics() {
+        // Verify lowercase default (required by CTAP 2.3 §11.5.1.1.1 tunnel URLs), uppercase, and empty inputs
+        assertEquals("", ByteArray(0).toHex())
+        assertEquals("", ByteArray(0).toHex(uppercase = true))
+
+        val sample = byteArrayOf(0x00, 0x09, 0x0A, 0x7F, 0x80.toByte(), 0xAB.toByte(), 0xFF.toByte())
+        assertEquals("00090a7f80abff", sample.toHex())
+        assertEquals("00090A7F80ABFF", sample.toHex(uppercase = true))
+        assertArrayEquals(sample, sample.toHex().hexToByteArray())
+        assertArrayEquals(sample, sample.toHex(uppercase = true).hexToByteArray())
+
+        // Guard unchanged IllegalStateException contract on odd-length hex strings
+        assertThrows(IllegalStateException::class.java) { "abc".hexToByteArray() }
+
+        // Exercise all three BigInteger.toFixedLengthBytes branches: <32B (copyInto zero-pad), ==32B, and >32B (sign-byte strip)
+        assertArrayEquals(ByteArray(32), BigInteger.ZERO.toFixedLengthBytes(32))
+        assertArrayEquals(
+            ByteArray(29) + byteArrayOf(0x01, 0x02, 0x03),
+            BigInteger("010203", 16).toFixedLengthBytes(32)
+        )
+
+        val exact32 = ByteArray(32) { 0x11 }.apply { this[0] = 0x7F }
+        assertArrayEquals(exact32, BigInteger(1, exact32).toFixedLengthBytes(32))
+
+        val highBit32 = ByteArray(32) { 0xAA.toByte() }.apply { this[0] = 0xFF.toByte() }
+        assertEquals(33, BigInteger(1, highBit32).toByteArray().size)
+        assertArrayEquals(highBit32, BigInteger(1, highBit32).toFixedLengthBytes(32))
     }
 }

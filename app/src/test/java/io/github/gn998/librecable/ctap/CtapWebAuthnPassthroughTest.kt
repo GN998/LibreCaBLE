@@ -22,6 +22,7 @@ import io.github.gn998.librecable.core.transport.noise.NoiseCrypter
 import java.security.GeneralSecurityException
 import javax.crypto.Cipher
 import org.json.JSONArray
+import org.json.JSONException
 import org.json.JSONObject
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -631,6 +632,107 @@ class CtapWebAuthnPassthroughTest {
         )
         assertThrows(GeneralSecurityException::class.java) {
             crypter.decrypt(emptyPlaintextCt)
+        }
+    }
+
+    @Test
+    fun clientWebAuthnAssembler_preservesDescriptorOrderTransportsDefaultsAndFailFast() {
+        val id1 = byteArrayOf(0x01, 0x02)
+        val id2 = byteArrayOf(0x03, 0x04, 0x05)
+        val id3 = byteArrayOf(0x06)
+
+        val createJson = JSONObject().apply {
+            put("challenge", "Y2hhbGxlbmdl")
+            put("rp", JSONObject().put("id", "example.com").put("name", "Example"))
+            put(
+                "user",
+                JSONObject()
+                    .put("id", CryptoUtils.encodeBase64UrlNoPadding(byteArrayOf(0x09)))
+                    .put("name", "alice")
+                    .put("displayName", "Alice")
+            )
+            put(
+                "pubKeyCredParams",
+                JSONArray()
+                    .put(JSONObject().put("type", "public-key").put("alg", -8))
+                    .put(JSONObject().put("type", "public-key").put("alg", -7))
+                    .put(JSONObject().put("type", "public-key").put("alg", -257))
+            )
+            put(
+                "excludeCredentials",
+                JSONArray()
+                    .put(
+                        JSONObject()
+                            .put("type", "public-key")
+                            .put("id", CryptoUtils.encodeBase64UrlNoPadding(id1))
+                            .put("transports", JSONArray(listOf("usb", "nfc")))
+                    )
+                    // Omit "type" and "transports" to verify default "public-key" and null transports
+                    .put(JSONObject().put("id", CryptoUtils.encodeBase64UrlNoPadding(id2)))
+                    .put(
+                        JSONObject()
+                            .put("type", "public-key")
+                            .put("id", CryptoUtils.encodeBase64UrlNoPadding(id3))
+                            .put("transports", JSONArray())
+                    )
+            )
+        }.toString()
+
+        val preparedMc = ClientWebAuthnAssembler.prepareMakeCredential(
+            requestJson = createJson,
+            origin = "https://example.com",
+            providedClientDataHash = null,
+            packageName = "com.ex\u0001\u001f"
+        )
+        // Guard WebAuthn L3 §5.8.1.1 lowercase \u00xx control-char escaping in untouched appendCcdString
+        assertTrue(String(preparedMc.clientDataJsonBytes, Charsets.UTF_8).contains("com.ex\\u0001\\u001f"))
+
+        val mcReq = preparedMc.ctapRequest as Ctap2Request.MakeCredential
+        assertEquals(
+            listOf(
+                mapOf<String, Any>("type" to "public-key", "alg" to -8L),
+                mapOf<String, Any>("type" to "public-key", "alg" to -7L),
+                mapOf<String, Any>("type" to "public-key", "alg" to -257L)
+            ),
+            mcReq.pubKeyCredParams
+        )
+
+        val exclude = checkNotNull(mcReq.excludeList)
+        assertEquals(3, exclude.size)
+        assertEquals("public-key", exclude[0].type)
+        assertArrayEquals(id1, exclude[0].id)
+        assertEquals(listOf("usb", "nfc"), exclude[0].transports)
+
+        assertEquals("public-key", exclude[1].type)
+        assertArrayEquals(id2, exclude[1].id)
+        assertNull(exclude[1].transports)
+
+        assertEquals("public-key", exclude[2].type)
+        assertArrayEquals(id3, exclude[2].id)
+        assertEquals(emptyList<String>(), exclude[2].transports)
+
+        // Verify empty allowCredentials maps to an empty list rather than null
+        val emptyAllowGet = ClientWebAuthnAssembler.prepareGetAssertion(
+            requestJson = """{"rpId":"example.com","challenge":"AAAA","allowCredentials":[]}""",
+            origin = "https://example.com",
+            providedClientDataHash = ByteArray(32) { 1 }
+        ).ctapRequest as Ctap2Request.GetAssertion
+        assertNotNull(emptyAllowGet.allowList)
+        assertTrue(emptyAllowGet.allowList!!.isEmpty())
+
+        // Verify missing required fields in pubKeyCredParams and descriptors still fail fast with JSONException
+        assertThrows(JSONException::class.java) {
+            ClientWebAuthnAssembler.prepareGetAssertion(
+                requestJson = """{"rpId":"example.com","challenge":"AAAA","allowCredentials":[{"type":"public-key"}]}""",
+                origin = "https://example.com",
+                providedClientDataHash = ByteArray(32) { 1 }
+            )
+        }
+        val badAlgJson = JSONObject(createJson).apply {
+            put("pubKeyCredParams", JSONArray().put(JSONObject().put("type", "public-key")))
+        }.toString()
+        assertThrows(JSONException::class.java) {
+            ClientWebAuthnAssembler.prepareMakeCredential(badAlgJson, "https://example.com", ByteArray(32) { 1 })
         }
     }
 }
