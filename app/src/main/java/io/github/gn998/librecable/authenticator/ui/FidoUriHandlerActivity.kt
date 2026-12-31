@@ -57,6 +57,7 @@ class FidoUriHandlerActivity : AppCompatActivity() {
 
     private lateinit var blePermissionView: TextView
     private lateinit var clientProviderView: TextView
+    private var tunnelSettingsDialog: AlertDialog? = null
     private var canShowBleRationale = false
 
     private val blePermissionLauncher = registerForActivityResult(
@@ -140,6 +141,14 @@ class FidoUriHandlerActivity : AppCompatActivity() {
         super.onResume()
         // Resync permission and credential provider indicators on initial display and when returning from system settings
         refreshStatusUi()
+    }
+
+    override fun onDestroy() {
+        // Dismiss active settings dialog before window teardown to prevent WindowLeaked on configuration changes
+        tunnelSettingsDialog?.setOnDismissListener(null)
+        tunnelSettingsDialog?.dismiss()
+        tunnelSettingsDialog = null
+        super.onDestroy()
     }
 
     override fun onCreateOptionsMenu(menu: Menu): Boolean {
@@ -259,6 +268,7 @@ class FidoUriHandlerActivity : AppCompatActivity() {
     }
 
     private fun showTunnelSettingsDialog() {
+        if (tunnelSettingsDialog?.isShowing == true) return
         val customId = TunnelConfigManager.getCustomTunnelId()
         val statusView = TextView(this).apply {
             text = if (customId != null) "Custom configuration active" else "Currently using default configuration"
@@ -306,6 +316,11 @@ class FidoUriHandlerActivity : AppCompatActivity() {
                 }
             }
         }
+        // Clear retained reference on normal dismissal so the closed dialog view tree can be garbage-collected
+        dialog.setOnDismissListener {
+            if (tunnelSettingsDialog === dialog) tunnelSettingsDialog = null
+        }
+        tunnelSettingsDialog = dialog
         dialog.show()
     }
 }
