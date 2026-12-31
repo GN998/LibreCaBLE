@@ -6,6 +6,7 @@ on:
     paths-ignore:
       - '**.md'
       - 'docs/**'
+      - 'app/src/test/**'
   pull_request:
     branches: [ "main" ]
   schedule:
