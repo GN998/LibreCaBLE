@@ -33,7 +33,7 @@
         <!-- Isolate transient FIDO:/ QR scan sessions in an independent task so scrim dismissal never evicts the launcher task -->
         <activity
             android:name=".authenticator.ui.FidoQrScanActivity"
-            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|uiMode|keyboard|keyboardHidden"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|uiMode|keyboard|keyboardHidden|density|fontScale"
             android:excludeFromRecents="true"
             android:exported="true"
             android:launchMode="singleTop"
@@ -51,7 +51,7 @@
         <!-- Restrict ClientQrPromptActivity to internal PendingIntent launches from BridgeCredentialProviderService to prevent external spoofing and ensure each ceremony runs in a fresh standard instance -->
         <activity
             android:name=".client.ui.ClientQrPromptActivity"
-            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|uiMode|keyboard|keyboardHidden"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|uiMode|keyboard|keyboardHidden|density|fontScale"
             android:exported="false"
             android:theme="@style/Theme.LibreCaBLE.BottomSheet" />
 
