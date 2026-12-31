@@ -23,8 +23,8 @@ object CryptoUtils {
  * Format byte array into hexadecimal string for logging and tunnel URL construction.
  */
 fun ByteArray.toHex(uppercase: Boolean = false): String {
-    val format = if (uppercase) "%02X" else "%02x"
-    return joinToString("") { format.format(it) }
+    // Avoid per-byte boxing and Formatter parsing on WebSocket tunnel URL setup paths
+    return toHexString(if (uppercase) HexFormat.UpperCase else HexFormat.Default)
 }
 
 /**
@@ -46,8 +46,6 @@ fun BigInteger.toFixedLengthBytes(length: Int = 32): ByteArray {
     return when {
         bytes.size == length -> bytes
         bytes.size > length -> bytes.copyOfRange(bytes.size - length, bytes.size)
-        else -> ByteArray(length).also {
-            System.arraycopy(bytes, 0, it, length - bytes.size, bytes.size)
-        }
+        else -> bytes.copyInto(ByteArray(length), destinationOffset = length - bytes.size)
     }
 }
