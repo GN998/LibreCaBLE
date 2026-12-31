@@ -28,6 +28,8 @@ object PrivilegedAllowlist {
     private const val TARGET_NAMESPACE_ANDROID = "android_app"
     // Cap assetlinks.json at 1 MiB to prevent OOM on oversized responses
     private const val MAX_ASSETLINKS_BYTES = 1L shl 20
+    // Pre-build colon-separated uppercase HexFormat to avoid per-byte boxing during DAL fingerprint checks
+    private val CERT_FINGERPRINT_HEX_FORMAT = HexFormat { upperCase = true; bytes.byteSeparator = ":" }
 
     @Volatile
     private var cachedAllowlistJson: String? = null
@@ -101,7 +103,7 @@ object PrivilegedAllowlist {
         signerDigests: List<ByteArray>
     ) = withContext(Dispatchers.IO) {
         val requiredFingerprints = signerDigests.mapTo(HashSet(signerDigests.size)) { digest ->
-            digest.joinToString(":") { "%02X".format(it) }
+            digest.toHexString(CERT_FINGERPRINT_HEX_FORMAT)
         }
         val call = dalHttpClient.newCall(
             Request.Builder().url("https://$rpId/.well-known/assetlinks.json").build()
