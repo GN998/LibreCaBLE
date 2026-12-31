@@ -117,14 +117,11 @@ object ClientWebAuthnAssembler {
         val userDisplayName = userObj.optString("displayName", userName)
 
         val paramsArray = json.getJSONArray("pubKeyCredParams")
-        val pubKeyCredParams = mutableListOf<Map<String, Any>>()
-        for (i in 0 until paramsArray.length()) {
+        val pubKeyCredParams = List(paramsArray.length()) { i ->
             val item = paramsArray.getJSONObject(i)
-            pubKeyCredParams.add(
-                mapOf(
-                    "type" to item.getString("type"),
-                    "alg" to item.getLong("alg")
-                )
+            mapOf<String, Any>(
+                "type" to item.getString("type"),
+                "alg" to item.getLong("alg")
             )
         }
 
@@ -430,17 +427,13 @@ object ClientWebAuthnAssembler {
         append('"')
     }
 
-    private fun JSONArray.toDescriptorList(): List<CredentialDescriptor> {
-        val list = mutableListOf<CredentialDescriptor>()
-        for (i in 0 until length()) {
-            val item = getJSONObject(i)
-            val idBytes = CryptoUtils.decodeBase64Url(item.getString("id"))
-            val typeStr = item.optString("type", "public-key")
-            val transports = item.optJSONArray("transports")?.let { tArr ->
-                List(tArr.length()) { idx -> tArr.getString(idx) }
-            }
-            list.add(CredentialDescriptor(type = typeStr, id = idBytes, transports = transports))
+    private fun JSONArray.toDescriptorList(): List<CredentialDescriptor> = List(length()) { i ->
+        val item = getJSONObject(i)
+        val idBytes = CryptoUtils.decodeBase64Url(item.getString("id"))
+        val typeStr = item.optString("type", "public-key")
+        val transports = item.optJSONArray("transports")?.let { tArr ->
+            List(tArr.length()) { idx -> tArr.getString(idx) }
         }
-        return list
+        CredentialDescriptor(type = typeStr, id = idBytes, transports = transports)
     }
 }
