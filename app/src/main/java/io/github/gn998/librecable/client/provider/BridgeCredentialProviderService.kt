@@ -18,7 +18,6 @@ import androidx.credentials.provider.BeginGetCredentialRequest
 import androidx.credentials.provider.BeginGetCredentialResponse
 import androidx.credentials.provider.BeginGetPublicKeyCredentialOption
 import androidx.credentials.provider.CreateEntry
-import androidx.credentials.provider.CredentialEntry
 import androidx.credentials.provider.CredentialProviderService
 import androidx.credentials.provider.ProviderClearCredentialStateRequest
 import androidx.credentials.provider.PublicKeyCredentialEntry
@@ -50,30 +49,26 @@ class BridgeCredentialProviderService : CredentialProviderService() {
         }
 
         try {
-            val entries = mutableListOf<CredentialEntry>()
             val icon = Icon.createWithResource(applicationContext, applicationInfo.icon)
-
-            for (option in request.beginGetCredentialOptions) {
-                if (option is BeginGetPublicKeyCredentialOption) {
+            val entries = request.beginGetCredentialOptions
+                .filterIsInstance<BeginGetPublicKeyCredentialOption>()
+                .map { option ->
                     val rpId = runCatching {
                         JSONObject(option.requestJson).optString("rpId", "")
                     }.getOrDefault("")
                     val subtitle = rpId.ifEmpty { "Other device" }
 
                     val pendingIntent = buildSelectionPendingIntent(ACTION_CLIENT_GET_PASSKEY)
-                    entries.add(
-                        PublicKeyCredentialEntry.Builder(
-                            context = applicationContext,
-                            username = "Scan QR code",
-                            pendingIntent = pendingIntent,
-                            beginGetPublicKeyCredentialOption = option
-                        )
-                            .setDisplayName(subtitle)
-                            .setIcon(icon)
-                            .build()
+                    PublicKeyCredentialEntry.Builder(
+                        context = applicationContext,
+                        username = "Scan QR code",
+                        pendingIntent = pendingIntent,
+                        beginGetPublicKeyCredentialOption = option
                     )
+                        .setDisplayName(subtitle)
+                        .setIcon(icon)
+                        .build()
                 }
-            }
 
             callback.onResult(BeginGetCredentialResponse(credentialEntries = entries))
         } catch (e: Exception) {
