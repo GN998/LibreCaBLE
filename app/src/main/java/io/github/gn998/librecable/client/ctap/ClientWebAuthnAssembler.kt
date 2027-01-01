@@ -415,12 +415,7 @@ object ClientWebAuthnAssembler {
             when {
                 ch == '"' -> append("\\\"")
                 ch == '\\' -> append("\\\\")
-                ch < ' ' -> {
-                    val hex = "0123456789abcdef"
-                    append("\\u00")
-                    append(hex[ch.code ushr 4])
-                    append(hex[ch.code and 0x0F])
-                }
+                ch < ' ' -> append("\\u00").append(ch.code.toByte().toHexString())
                 else -> append(ch)
             }
         }
