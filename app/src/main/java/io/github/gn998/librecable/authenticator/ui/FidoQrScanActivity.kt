@@ -10,6 +10,7 @@ import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.os.Bundle
 import android.util.Log
+import android.view.WindowManager
 import androidx.activity.OnBackPressedCallback
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
@@ -125,6 +126,8 @@ class FidoQrScanActivity : AppCompatActivity() {
         sheet.titleView.text =
             if (qrData.operationHint == "mc") "Create Passkey on Nearby Device" else "Sign In on Nearby Device"
         sheet.showProgress("Connecting to nearby device...")
+        // Keep the screen awake during active proximity handshake and verification
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
 
         val missing = arrayOf(
             Manifest.permission.BLUETOOTH_ADVERTISE,
@@ -163,6 +166,8 @@ class FidoQrScanActivity : AppCompatActivity() {
     }.getOrDefault(true)
 
     private fun failBeforeSession(message: String) {
+        // Release screen-on lock when parking on a static pre-session error sheet without a watchdog
+        window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         if (activeFidoUri != null) {
             activeFidoUri = null
             sessionController.stopSession()

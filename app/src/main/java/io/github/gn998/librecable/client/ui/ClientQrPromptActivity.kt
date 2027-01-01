@@ -89,8 +89,8 @@ class ClientQrPromptActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        // Block screenshots, screen recording, and non-secure display capture to protect the ephemeral FIDO:/ QR secret
-        window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        // Block non-secure display capture of the QR secret and keep the screen awake during cross-device scanning
+        window.addFlags(WindowManager.LayoutParams.FLAG_SECURE or WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
 
         serviceIntent = Intent(this, BridgeForegroundService::class.java)
         transportManager = ClientTransportManager(
