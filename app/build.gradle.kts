@@ -103,7 +103,7 @@ android {
 }
 
 dependencies {
-    implementation("androidx.core:core:1.19.1")
+    implementation("androidx.core:core:1.20.0")
     implementation("androidx.appcompat:appcompat:1.8.0")
 
     // Android 14+ CredentialManager (Core API)
@@ -117,10 +117,10 @@ dependencies {
     implementation("com.squareup.okhttp3:okhttp:5.5.1")
 
     // Matrix-only QR code generator for CTAP 2.3 client hybrid flow
-    implementation("com.google.zxing:core:3.5.4")
+    implementation("com.google.zxing:core:3.6.0")
 
     testImplementation("junit:junit:4.13.2")
-    testImplementation("org.robolectric:robolectric:4.14.1")
+    testImplementation("org.robolectric:robolectric:4.18.1")
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.11.0")
 }
 

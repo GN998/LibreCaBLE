@@ -26,23 +26,25 @@ jobs:
     if: >-
       github.event_name != 'push' ||
       !startsWith(github.event.head_commit.message, 'chore(release):')
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 30
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v6
-
-      - name: Set up JDK 21
-        uses: actions/setup-java@v5
+        uses: actions/checkout@v7
         with:
-          java-version: '21'
+          persist-credentials: false
+
+      - name: Set up JDK 25
+        uses: actions/setup-java@v6
+        with:
+          java-version: '25'
           distribution: 'temurin'
           # Cache Gradle dependencies and wrapper distribution via official setup-java without third-party Actions
           cache: 'gradle'
 
       - name: Cache Robolectric Sandbox
-        uses: actions/cache@v5
+        uses: actions/cache@v6
         with:
           # Persist Robolectric runtime sandbox JARs in ~/.m2 since setup-java Gradle caching only covers ~/.gradle
           path: ~/.m2/repository/org/robolectric
