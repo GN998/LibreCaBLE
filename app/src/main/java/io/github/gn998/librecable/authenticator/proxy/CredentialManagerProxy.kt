@@ -117,15 +117,9 @@ class CredentialManagerProxy(
     // Map Android CredentialManager exceptions to accurate CTAP2 status codes while restricting ERR_CREDENTIAL_EXCLUDED (0x19) to MakeCredential per CTAP 2.3 §6.1-6.2
     private fun mapExceptionToCtapStatus(e: Exception): Byte = when (e) {
         is NoCredentialException -> CtapStatus.ERR_NO_CREDENTIALS
-        is CreatePublicKeyCredentialDomException -> when (e.domError) {
-            is InvalidStateError -> CtapStatus.ERR_CREDENTIAL_EXCLUDED
-            is NotSupportedError -> CtapStatus.ERR_UNSUPPORTED_ALGORITHM
-            else -> CtapStatus.ERR_OPERATION_DENIED
-        }
-        is GetPublicKeyCredentialDomException -> when (e.domError) {
-            is NotSupportedError -> CtapStatus.ERR_UNSUPPORTED_ALGORITHM
-            else -> CtapStatus.ERR_OPERATION_DENIED
-        }
+        is CreatePublicKeyCredentialDomException if e.domError is InvalidStateError -> CtapStatus.ERR_CREDENTIAL_EXCLUDED
+        is CreatePublicKeyCredentialDomException if e.domError is NotSupportedError -> CtapStatus.ERR_UNSUPPORTED_ALGORITHM
+        is GetPublicKeyCredentialDomException if e.domError is NotSupportedError -> CtapStatus.ERR_UNSUPPORTED_ALGORITHM
         else -> CtapStatus.ERR_OPERATION_DENIED
     }
 }
