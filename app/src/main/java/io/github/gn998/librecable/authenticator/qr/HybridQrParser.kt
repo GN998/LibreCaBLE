@@ -119,35 +119,24 @@ object HybridQrParser {
         val fullBlocks = length / 17
         val remainder = length % 17
 
-        val remainingBytes = PARTIAL_CHUNK_DIGITS.indexOfFirst { remainder == it }
+        val remainingBytes = PARTIAL_CHUNK_DIGITS.indexOf(remainder)
         if (remainingBytes == -1) return null
 
         val totalBytes = fullBlocks * 7 + remainingBytes
         val result = ByteArray(totalBytes)
         val buffer = ByteBuffer.allocate(8).order(ByteOrder.LITTLE_ENDIAN)
 
-        // Decode full 17-digit blocks into 7 bytes each
-        for (i in 0 until fullBlocks) {
-            val digitGroup = encoded.substring(i * 17, (i + 1) * 17)
+        // Decode full 17-digit blocks (7 bytes) and trailing partial block uniformly per PXP v1.0 §5.1
+        for (offset in encoded.indices step 17) {
+            val end = minOf(offset + 17, length)
+            val chunkBytes = if (end - offset == 17) 7 else remainingBytes
+            val digitGroup = encoded.substring(offset, end)
             val longValue = digitGroup.toLongOrNull() ?: return null
 
             buffer.rewind()
             buffer.putLong(longValue)
             buffer.rewind()
-            buffer.get(result, i * 7, 7)
-
-            if (buffer.get() != 0.toByte()) return null
-        }
-
-        // Decode trailing partial block
-        if (remainder > 0) {
-            val remainingDigits = encoded.substring(fullBlocks * 17)
-            val longValue = remainingDigits.toLongOrNull() ?: return null
-
-            buffer.rewind()
-            buffer.putLong(longValue)
-            buffer.rewind()
-            buffer.get(result, totalBytes - remainingBytes, remainingBytes)
+            buffer.get(result, (offset / 17) * 7, chunkBytes)
 
             while (buffer.hasRemaining()) {
                 if (buffer.get() != 0.toByte()) return null
