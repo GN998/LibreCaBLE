@@ -120,7 +120,14 @@ class PxpCryptoAndDiscoveryTest {
         assertTrue(TunnelConfigManager.isValidTunnelId(256))
         assertTrue(TunnelConfigManager.isValidTunnelId(65535))
 
+        // Verify getCustomTunnelId() returns null when unset or invalid and retains allowed overrides (0 and 256..65535)
+        assertNull(TunnelConfigManager.getCustomTunnelId())
+        TunnelConfigManager.setCustomTunnelId(0)
+        assertEquals(0, TunnelConfigManager.getCustomTunnelId())
+        TunnelConfigManager.setCustomTunnelId(1)
+        assertNull(TunnelConfigManager.getCustomTunnelId())
         TunnelConfigManager.setCustomTunnelId(512)
+        assertEquals(512, TunnelConfigManager.getCustomTunnelId())
         val session = HybridQrGenerator.generateQrSession(operationHint = "mc", supportBleL2cap = false)
         val parsed = HybridQrParser.parse(session.fidoUri)!!
         assertEquals(512, parsed.tunnelServerId)
@@ -266,6 +273,28 @@ class PxpCryptoAndDiscoveryTest {
         )
         assertThrows(GeneralSecurityException::class.java) {
             rx.decrypt(ct3)
+        }
+
+        // Verify 32-byte granularity boundaries (31B, 32B, 33B) emit zero-padded blocks and exact pad count per CTAP 2.3 §11.5.1.2 / PXP v1.0 §6.2
+        val padTx = NoiseCrypter(rKey = keyA, wKey = keyB)
+        val padRx = NoiseCrypter(rKey = keyB, wKey = keyA)
+        val boundaryCases = listOf(
+            Triple(31, 32, 0x00.toByte()),
+            Triple(32, 64, 0x1F.toByte()),
+            Triple(33, 64, 0x1E.toByte())
+        )
+        boundaryCases.forEachIndexed { counter, (payloadLen, expectedPaddedLen, expectedPadByte) ->
+            val payload = ByteArray(payloadLen) { (it + 1).toByte() }
+            val ct = padTx.encrypt(payload)
+            assertEquals(expectedPaddedLen + 16, ct.size)
+
+            val nonce = ByteArray(12).apply { this[11] = counter.toByte() }
+            val rawPadded = CryptoHelper.aesGcm(Cipher.DECRYPT_MODE, keyB, nonce, ct)
+            assertEquals(expectedPaddedLen, rawPadded.size)
+            assertArrayEquals(payload, rawPadded.copyOfRange(0, payloadLen))
+            assertArrayEquals(ByteArray(expectedPaddedLen - 1 - payloadLen), rawPadded.copyOfRange(payloadLen, expectedPaddedLen - 1))
+            assertEquals(expectedPadByte, rawPadded[rawPadded.lastIndex])
+            assertArrayEquals(payload, padRx.decrypt(ct))
         }
     }
 

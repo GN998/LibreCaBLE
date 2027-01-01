@@ -29,10 +29,7 @@ object TunnelConfigManager {
     /**
      * Retrieve user-defined tunnel ID if present; return null when using default to prevent exposing BuildConfig.TUNNEL_ID in UI.
      */
-    fun getCustomTunnelId(): Int? {
-        val value = prefs.getInt(KEY_CUSTOM_TUNNEL_ID, NO_CUSTOM_ID)
-        return if (isValidTunnelId(value)) value else null
-    }
+    fun getCustomTunnelId(): Int? = prefs.getInt(KEY_CUSTOM_TUNNEL_ID, NO_CUSTOM_ID).takeIf(::isValidTunnelId)
 
     // Permit assigned domain 0 (Google) and hashed domains (256..65535) while blocking unallocated assigned IDs (1..255) that peers reject
     fun isValidTunnelId(id: Int): Boolean = id == 0 || id in MIN_TUNNEL_ID..MAX_TUNNEL_ID

@@ -370,13 +370,9 @@ class NoiseCrypter(private val rKey: ByteArray, private val wKey: ByteArray) {
     }
 
     private fun pad32(src: ByteArray): ByteArray {
-        val block = 32
-        val rem = src.size % block
-        val pad = if (rem == 0) block else (block - rem)
-        val out = ByteArray(src.size + pad)
-        System.arraycopy(src, 0, out, 0, src.size)
-        out[out.lastIndex] = (pad - 1).toByte()
-        return out
+        // Zero-pad to a 32-byte multiple and record extra padding count in the final byte per PXP v1.0 §6.2
+        val pad = 32 - src.size % 32
+        return src.copyOf(src.size + pad).also { it[it.lastIndex] = (pad - 1).toByte() }
     }
 
     private fun nonce(c: Int) = byteArrayOf(
