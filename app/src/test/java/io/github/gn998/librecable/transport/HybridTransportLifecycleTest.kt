@@ -21,6 +21,7 @@ import android.os.ParcelUuid
 import io.github.gn998.librecable.authenticator.qr.HybridQrParser
 import io.github.gn998.librecable.authenticator.transport.DualPxpChannel
 import io.github.gn998.librecable.authenticator.transport.TransportManager
+import io.github.gn998.librecable.authenticator.transport.TransportStatus
 import io.github.gn998.librecable.authenticator.transport.ble.AuthenticatorL2capChannel
 import io.github.gn998.librecable.authenticator.transport.ble.HybridBleAdvertiser
 import io.github.gn998.librecable.client.ctap.ClientCtapCodec
@@ -507,9 +508,9 @@ class HybridTransportLifecycleTest {
     @Test
     fun dualPxpChannel_skipsWebsocketAllocationImmediatelyWhenOffline() = runTest {
         val adapter = newAdapter()
-        val statuses = CopyOnWriteArrayList<String>()
+        val statuses = CopyOnWriteArrayList<TransportStatus>()
 
-        // Fail fast with explicit network error when offline and QR only supports WebSockets (0)
+        // Fail fast with typed failure status when offline and QR only supports WebSockets (0)
         val wsOnlyChannel = DualPxpChannel(
             domainId = 0,
             ephemeralTunnelIdProvider = { ByteArray(16) },
@@ -522,7 +523,7 @@ class HybridTransportLifecycleTest {
             isNetworkAvailable = { false }
         )
         assertNull(wsOnlyChannel.prepare(supportedTransports = setOf(0), isExtendedAdvSupported = true))
-        assertEquals(listOf("WebSocket Error: Network unavailable"), statuses)
+        assertEquals(listOf(TransportStatus.Failed), statuses)
 
         // Bypass WebSocket immediately and return zeroed routingId + allocated L2CAP PSM when offline with L2CAP support
         statuses.clear()
@@ -770,7 +771,7 @@ class HybridTransportLifecycleTest {
     fun interactiveCeremony_completesEndToEndAndTerminatesImmediatelyOnClientShutdown() {
         val adapter = newAdapter()
         val authTerminated = CountDownLatch(1)
-        val authStatuses = CopyOnWriteArrayList<String>()
+        val authStatuses = CopyOnWriteArrayList<TransportStatus>()
         val authManager = TransportManager(
             bleAdvertiser = HybridBleAdvertiser(::newAdvertiser, { adapter }),
             adapterProvider = { adapter },
@@ -840,7 +841,7 @@ class HybridTransportLifecycleTest {
 
         // Verify client typeShutdown (0x00) closes the authenticator session immediately without waiting for the 3s fallback timer
         assertTrue(authTerminated.await(1_500, TimeUnit.MILLISECONDS))
-        assertTrue("Completed" in authStatuses)
+        assertTrue(TransportStatus.Completed in authStatuses)
     }
 
     @Test
@@ -957,7 +958,7 @@ class HybridTransportLifecycleTest {
 
         // 2. Oversized 0x00 shutdown frame (> 1 byte) must abort the session rather than closing cleanly
         val badShutdownTerminated = CountDownLatch(1)
-        val statuses = CopyOnWriteArrayList<String>()
+        val statuses = CopyOnWriteArrayList<TransportStatus>()
         val shutdownManager = TransportManager(
             bleAdvertiser = HybridBleAdvertiser(::newAdvertiser, { adapter }),
             adapterProvider = { adapter },
@@ -974,7 +975,7 @@ class HybridTransportLifecycleTest {
         ) { _, _, sendEncrypted, _ ->
             sendEncrypted(byteArrayOf(0x00, 0x01))
             assertTrue(badShutdownTerminated.await(5, TimeUnit.SECONDS))
-            assertTrue(statuses.any { it.startsWith("Error:") })
+            assertTrue(TransportStatus.Failed in statuses)
         }
 
         // 3. Enforce L2CAP 4-byte length prefix bounds (1..1 MiB) before buffer allocation per PXP v1.0 §6.1.2 & §6.2
