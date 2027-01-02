@@ -15,12 +15,15 @@ import androidx.activity.OnBackPressedCallback
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
+import io.github.gn998.librecable.R
 import io.github.gn998.librecable.authenticator.qr.HybridQrParser
 import io.github.gn998.librecable.authenticator.session.BridgeSessionController
 import io.github.gn998.librecable.authenticator.transport.TransportManager
+import io.github.gn998.librecable.authenticator.transport.TransportStatus
 import io.github.gn998.librecable.authenticator.transport.ble.HybridBleAdvertiser
 import io.github.gn998.librecable.core.ui.BridgeUiTheme
 import io.github.gn998.librecable.core.ui.BridgeUiTheme.createBottomSheetLayout
+import java.util.Locale
 
 /**
  * Transient translucent bottom-sheet Activity dedicated to FIDO:/ QR code proximity sessions.
@@ -42,8 +45,8 @@ class FidoQrScanActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
 
         sheet = createBottomSheetLayout(
-            title = "Sign In on Nearby Device",
-            initialStatus = "Connecting to nearby device...",
+            title = getString(R.string.auth_title_sign_in_nearby),
+            initialStatus = getString(R.string.auth_status_connecting_nearby),
             onDismiss = ::finishAndRemoveTask
         )
         setContentView(sheet.root)
@@ -64,13 +67,7 @@ class FidoQrScanActivity : AppCompatActivity() {
             isNetworkAvailable = ::isTunnelNetworkAvailable
         )
         sessionController = BridgeSessionController(this, transportManager).apply {
-            onStatusUpdate = { status ->
-                when {
-                    status == "Completed" -> sheet.showSuccess(status)
-                    status.startsWith("Cancelled") || status.contains("Error") -> sheet.showError(status)
-                    else -> sheet.showProgress(status)
-                }
-            }
+            onStatusUpdate = ::renderTransportStatus
             onSessionTerminated = {
                 activeFidoUri = null
                 finishAndRemoveTask()
@@ -96,7 +93,7 @@ class FidoQrScanActivity : AppCompatActivity() {
             if (grantResults.isNotEmpty() && grantResults.all { it == PackageManager.PERMISSION_GRANTED }) {
                 handleIntent(intent)
             } else {
-                failBeforeSession("Bluetooth permission required.")
+                failBeforeSession(getString(R.string.auth_error_bluetooth_permission_required))
             }
         }
     }
@@ -119,13 +116,15 @@ class FidoQrScanActivity : AppCompatActivity() {
 
         val qrData = normalizedUri?.let(HybridQrParser::parse)
         if (qrData == null) {
-            failBeforeSession("Invalid FIDO QR code.")
+            failBeforeSession(getString(R.string.auth_error_invalid_fido_qr))
             return
         }
         // Reflect QR CBOR Key 5 flow hint with explicit cross-device proximity wording per CTAP 2.3 §11.5.1 & WebAuthn L3 §13.2
-        sheet.titleView.text =
-            if (qrData.operationHint == "mc") "Create Passkey on Nearby Device" else "Sign In on Nearby Device"
-        sheet.showProgress("Connecting to nearby device...")
+        sheet.titleView.text = getString(
+            if (qrData.operationHint == "mc") R.string.auth_title_create_passkey_nearby
+            else R.string.auth_title_sign_in_nearby
+        )
+        sheet.showProgress(getString(R.string.auth_status_connecting_nearby))
         // Keep the screen awake during active proximity handshake and verification
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
 
@@ -139,7 +138,7 @@ class FidoQrScanActivity : AppCompatActivity() {
         }
 
         if (bluetoothAdapter?.isEnabled != true) {
-            failBeforeSession("Enable Bluetooth and try again.")
+            failBeforeSession(getString(R.string.auth_error_enable_bluetooth))
             return
         }
 
@@ -153,7 +152,23 @@ class FidoQrScanActivity : AppCompatActivity() {
             )
         } catch (e: Exception) {
             Log.e("FidoQrScan", "Error starting session", e)
-            failBeforeSession("Error: ${e.message}")
+            failBeforeSession(getString(R.string.auth_error_connection_failed))
+        }
+    }
+
+    // Drive bottom-sheet badge and localized copy strictly from typed transport states
+    private fun renderTransportStatus(status: TransportStatus) {
+        when (status) {
+            TransportStatus.Connected -> sheet.showProgress(getString(R.string.auth_status_connected))
+            TransportStatus.Verifying -> sheet.showProgress(getString(R.string.auth_status_verifying))
+            TransportStatus.Completed -> sheet.showSuccess(getString(R.string.auth_status_completed))
+            is TransportStatus.Cancelled -> sheet.showError(
+                getString(
+                    R.string.auth_status_cancelled_code,
+                    "0x%02X".format(Locale.ROOT, status.statusCode)
+                )
+            )
+            TransportStatus.Failed -> sheet.showError(getString(R.string.auth_error_connection_failed))
         }
     }
 

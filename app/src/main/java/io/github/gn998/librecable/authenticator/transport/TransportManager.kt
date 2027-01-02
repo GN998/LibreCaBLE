@@ -20,6 +20,17 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import java.util.concurrent.atomic.AtomicBoolean
 
+/**
+ * Locale-agnostic authenticator transport states emitted to UI boundaries without leaking Android Context into I/O layers.
+ */
+sealed interface TransportStatus {
+    data object Connected : TransportStatus
+    data object Verifying : TransportStatus
+    data object Completed : TransportStatus
+    data class Cancelled(val statusCode: Byte) : TransportStatus
+    data object Failed : TransportStatus
+}
+
 class TransportManager(
     private val bleAdvertiser: HybridBleAdvertiser,
     private val adapterProvider: () -> BluetoothAdapter? = { null },
@@ -49,7 +60,7 @@ class TransportManager(
     private var activeCtapJob: Job? = null
 
     @Volatile
-    var onStatusUpdate: ((String) -> Unit)? = null
+    var onStatusUpdate: ((TransportStatus) -> Unit)? = null
     // Notify controller when a transaction finishes or the tunnel closes to decouple control flow from log strings
     @Volatile
     var onSessionTerminated: (() -> Unit)? = null
@@ -95,7 +106,7 @@ class TransportManager(
                 NoiseSession(uncompressedPeerKey)
             } catch (e: Exception) {
                 Log.e("TransportManager", "Invalid peer public key", e)
-                onStatusUpdate?.invoke("Error: ${e.message}")
+                onStatusUpdate?.invoke(TransportStatus.Failed)
                 onSessionTerminated?.invoke()
                 return@launch
             }
@@ -144,7 +155,7 @@ class TransportManager(
                             delay(60_000)
                             if (!sessionNoise.isHandshakeComplete && clearActiveSession(channel)) {
                                 Log.w("TransportManager", "Handshake timed out waiting for ClientHello; closing session.")
-                                onStatusUpdate?.invoke("Connection timed out")
+                                onStatusUpdate?.invoke(TransportStatus.Failed)
                                 bleAdvertiser.stopAdvertising()
                                 channel.cancel()
                                 onSessionTerminated?.invoke()
@@ -175,7 +186,7 @@ class TransportManager(
                 if (!completed) return
 
                 Log.d("TransportManager", "Noise KNpsk0 Handshake Success! Sent Post-Handshake Message.")
-                onStatusUpdate?.invoke("Connected")
+                onStatusUpdate?.invoke(TransportStatus.Connected)
             }
 
             fun handleInboundFrame(sourceChannel: PxpDataChannel, encryptedFrame: ByteArray) {
@@ -204,7 +215,7 @@ class TransportManager(
                             val commandByte = ctapReq.firstOrNull()
                             val cmdLabel = commandByte?.let { "0x%02X".format(it) } ?: "EMPTY"
                             Log.d("TransportManager", "Received CTAP Request ($cmdLabel)!")
-                            onStatusUpdate?.invoke("Verifying...")
+                            onStatusUpdate?.invoke(TransportStatus.Verifying)
 
                             // Dispatch CTAP request asynchronously so transport reader thread remains responsive
                             val ctapJob = transportScope.launch {
@@ -238,8 +249,8 @@ class TransportManager(
                                         if (!isSilentPreFlight) {
                                             // Skip terminal status emission on silent pre-flight probes (up=false) per CTAP 2.3 §6.2.2
                                             onStatusUpdate?.invoke(
-                                                if (statusByte == CtapStatus.SUCCESS) "Completed"
-                                                else "Cancelled (0x${"%02X".format(statusByte)})"
+                                                if (statusByte == CtapStatus.SUCCESS) TransportStatus.Completed
+                                                else TransportStatus.Cancelled(statusByte)
                                             )
                                             // Defer teardown on SUCCESS until peer typeShutdown (0x00) or EOF confirms delivery of large PQC responses
                                             // per PXP v1.0 §6.2 (3s fallback watchdog); keep 360ms fallback for 1-byte errors when browsers hold UI open.
@@ -255,7 +266,7 @@ class TransportManager(
                                 } catch (e: Exception) {
                                     hasPendingCtapRequest.set(false)
                                     Log.e("TransportManager", "Error processing CTAP request", e)
-                                    onStatusUpdate?.invoke("Error: ${e.message}")
+                                    onStatusUpdate?.invoke(TransportStatus.Failed)
                                     // Cancel the underlying channel on fatal CTAP dispatch errors to prevent orphaned keep-alive pings
                                     if (clearActiveSession(sourceChannel)) {
                                         sourceChannel.cancel()
@@ -278,7 +289,7 @@ class TransportManager(
                             if (clearActiveSession(sourceChannel)) {
                                 // Preserve any terminal status (e.g., Cancelled) already set by a finishing ceremony
                                 if (!wasProcessing) {
-                                    onStatusUpdate?.invoke("Completed")
+                                    onStatusUpdate?.invoke(TransportStatus.Completed)
                                 }
                                 sourceChannel.close()
                                 onSessionTerminated?.invoke()
@@ -302,7 +313,7 @@ class TransportManager(
                     // Cancel the channel when frame decryption fails so the session does not remain open indefinitely
                     if (clearActiveSession(sourceChannel)) {
                         sourceChannel.cancel()
-                        onStatusUpdate?.invoke(msg)
+                        onStatusUpdate?.invoke(TransportStatus.Failed)
                         onSessionTerminated?.invoke()
                     }
                 }
@@ -340,11 +351,11 @@ class TransportManager(
                             onStatusUpdate?.invoke(wsError)
                         }
                     },
-                    onDisconnected = { errorMsg ->
+                    onDisconnected = { handshakeFailed ->
                         if (clearActiveSession(dualChannel)) {
                             bleAdvertiser.stopAdvertising()
-                            if (errorMsg != null) {
-                                onStatusUpdate?.invoke("Error: $errorMsg")
+                            if (handshakeFailed) {
+                                onStatusUpdate?.invoke(TransportStatus.Failed)
                             }
                             onSessionTerminated?.invoke()
                         }
@@ -378,7 +389,8 @@ class TransportManager(
                     if (clearActiveSession(dualChannel)) {
                         dualChannel.cancel()
                         if (0 !in transports) {
-                            onStatusUpdate?.invoke("BLE L2CAP unavailable and WebSocket not supported by QR")
+                            Log.w("TransportManager", "BLE L2CAP unavailable and WebSocket not supported by QR")
+                            onStatusUpdate?.invoke(TransportStatus.Failed)
                         }
                         onSessionTerminated?.invoke()
                     }
@@ -404,18 +416,18 @@ class TransportManager(
                 )
                 sessionNoise.initializeHandshake(noisePsk)
 
-                fun failAdvertising(message: String) {
+                fun failAdvertising() {
                     if (clearActiveSession(dualChannel)) {
                         dualChannel.cancel()
-                        onStatusUpdate?.invoke(message)
+                        onStatusUpdate?.invoke(TransportStatus.Failed)
                         onSessionTerminated?.invoke()
                     }
                 }
 
                 fun startLegacyEidAdvertising(): Boolean {
                     if (activeChannel !== dualChannel) return false
-                    val started = bleAdvertiser.startAdvertising(finalEid, serverPsm = null) { legacyErr ->
-                        failAdvertising("BLE advertising failed ($legacyErr)")
+                    val started = bleAdvertiser.startAdvertising(finalEid, serverPsm = null) { _ ->
+                        failAdvertising()
                     }
                     if (!started) return false
                     if (!armHandshakeWatchdogOrAbort(dualChannel)) {
@@ -430,7 +442,7 @@ class TransportManager(
                         DualPxpChannel.DowngradeResult.KEEP_EXISTING_WS -> {
                             Log.w("TransportManager", "Extended BLE advert failed ($errorCode); reusing connected WebSocket with legacy advert")
                             if (!startLegacyEidAdvertising() && activeChannel === dualChannel) {
-                                failAdvertising("Failed to start BLE advertising")
+                                failAdvertising()
                             }
                         }
                         DualPxpChannel.DowngradeResult.NEED_FRESH_WS -> {
@@ -443,7 +455,7 @@ class TransportManager(
                                     )
                                 }
                             } else {
-                                failAdvertising("BLE advertising failed ($errorCode)")
+                                failAdvertising()
                             }
                         }
                         DualPxpChannel.DowngradeResult.IGNORED -> Unit
@@ -465,7 +477,7 @@ class TransportManager(
                     }
                 } else {
                     if (!startLegacyEidAdvertising() && activeChannel === dualChannel) {
-                        failAdvertising("Failed to start BLE advertising")
+                        failAdvertising()
                     }
                 }
             }

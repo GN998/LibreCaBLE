@@ -5,6 +5,7 @@ import android.content.Intent
 import android.util.Log
 import io.github.gn998.librecable.authenticator.proxy.CredentialManagerProxy
 import io.github.gn998.librecable.authenticator.transport.TransportManager
+import io.github.gn998.librecable.authenticator.transport.TransportStatus
 import io.github.gn998.librecable.core.ctap.codec.CtapCodec
 import io.github.gn998.librecable.core.ctap.codec.CtapCodecException
 import io.github.gn998.librecable.core.ctap.model.CtapStatus
@@ -26,7 +27,7 @@ class BridgeSessionController(
     private val scope = CoroutineScope(Dispatchers.Main + SupervisorJob())
     private val serviceIntent = Intent(context, BridgeForegroundService::class.java)
 
-    var onStatusUpdate: ((String) -> Unit)? = null
+    var onStatusUpdate: ((TransportStatus) -> Unit)? = null
     var onSessionTerminated: (() -> Unit)? = null
 
     fun onQrCodeScanned(

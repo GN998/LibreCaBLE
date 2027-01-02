@@ -18,9 +18,15 @@ class TunnelWebsocket(
     private val ephemeralTunnelId: ByteArray,
     private val onConnected: (ByteArray) -> Unit,
     private val onMessageReceived: (ByteArray) -> Unit,
-    private val onStatusUpdate: ((String) -> Unit)? = null,
+    private val onStatusUpdate: ((Event) -> Unit)? = null,
     private val onDisconnected: (() -> Unit)? = null
 ) : PxpDataChannel {
+
+    sealed interface Event {
+        data object Connected : Event
+        data class Closed(val code: Int) : Event
+        data object Error : Event
+    }
 
     private var webSocket: WebSocket? = null
 
@@ -47,15 +53,14 @@ class TunnelWebsocket(
                     Log.w("TunnelWebsocket", "Missing or unexpected WebSocket subprotocol: $negotiatedSubprotocol")
                     isClientClosed = true
                     webSocket.close(1002, "Invalid subprotocol")
-                    onStatusUpdate?.invoke("WebSocket Error: Invalid subprotocol")
+                    onStatusUpdate?.invoke(Event.Error)
                     onDisconnected?.invoke()
                     return
                 }
 
                 // Omit derived tunnel hostname from UI and logs to prevent exposing custom relay infrastructure
-                val msg = "WebSocket Tunnel Connected!"
-                Log.d("TunnelWebsocket", msg)
-                onStatusUpdate?.invoke(msg)
+                Log.d("TunnelWebsocket", "WebSocket Tunnel Connected!")
+                onStatusUpdate?.invoke(Event.Connected)
 
                 // Extract 3-byte Routing ID from HTTP response header "X-Cable-Routing-Id"
                 val routingIdHeader = response.header("X-Cable-Routing-Id")
@@ -80,7 +85,7 @@ class TunnelWebsocket(
                     Log.w("TunnelWebsocket", "Rejected out-of-bounds binary frame: ${bytes.size} bytes")
                     isClientClosed = true
                     webSocket.cancel()
-                    onStatusUpdate?.invoke("WebSocket Error: Frame size out of bounds")
+                    onStatusUpdate?.invoke(Event.Error)
                     onDisconnected?.invoke()
                     return
                 }
@@ -100,9 +105,8 @@ class TunnelWebsocket(
 
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
                 // Notify upper layer when the peer or relay closes the WebSocket without a 0x00 frame
-                val msg = "WebSocket Closed ($code)"
-                Log.d("TunnelWebsocket", msg)
-                onStatusUpdate?.invoke(msg)
+                Log.d("TunnelWebsocket", "WebSocket Closed ($code)")
+                onStatusUpdate?.invoke(Event.Closed(code))
                 onDisconnected?.invoke()
             }
 
@@ -114,9 +118,8 @@ class TunnelWebsocket(
                 }
                 // Redact derived hostname from network exception messages (e.g., DNS resolution failures)
                 val sanitizedError = t.message?.replace(domain, "***", ignoreCase = true) ?: "Connection failed"
-                val msg = "WebSocket Error: $sanitizedError"
-                Log.e("TunnelWebsocket", msg)
-                onStatusUpdate?.invoke(msg)
+                Log.e("TunnelWebsocket", "WebSocket Error: $sanitizedError")
+                onStatusUpdate?.invoke(Event.Error)
                 onDisconnected?.invoke()
             }
         })

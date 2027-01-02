@@ -40,6 +40,7 @@ import androidx.credentials.exceptions.domerrors.SecurityError
 import androidx.credentials.exceptions.publickeycredential.CreatePublicKeyCredentialDomException
 import androidx.credentials.exceptions.publickeycredential.GetPublicKeyCredentialDomException
 import androidx.credentials.provider.PendingIntentHandler
+import io.github.gn998.librecable.R
 import io.github.gn998.librecable.client.ctap.ClientWebAuthnAssembler
 import io.github.gn998.librecable.client.ctap.PreparedClientCeremony
 import io.github.gn998.librecable.client.ctap.WebAuthnDomException
@@ -48,6 +49,7 @@ import io.github.gn998.librecable.client.provider.PrivilegedAllowlist
 import io.github.gn998.librecable.client.qr.HybridQrGenerator
 import io.github.gn998.librecable.client.qr.QrBitmapRenderer
 import io.github.gn998.librecable.client.transport.ClientTransportManager
+import io.github.gn998.librecable.client.transport.ClientTransportStatus
 import io.github.gn998.librecable.client.transport.ble.HybridBleScanner
 import io.github.gn998.librecable.core.ctap.model.Ctap2Request
 import io.github.gn998.librecable.core.ctap.model.Ctap2Response
@@ -100,7 +102,15 @@ class ClientQrPromptActivity : AppCompatActivity() {
             )
         ).apply {
             onStatusUpdate = { status ->
-                runOnUiThread { sheet.statusView.text = status }
+                runOnUiThread {
+                    sheet.statusView.text = getString(
+                        when (status) {
+                            ClientTransportStatus.WaitingForScan -> R.string.client_status_scan_with_other_device
+                            ClientTransportStatus.Connecting -> R.string.client_status_connecting
+                            ClientTransportStatus.VerifyingOnPeer -> R.string.client_status_verify_on_other_device
+                        }
+                    )
+                }
             }
             onPeerConnected = {
                 runOnUiThread {
@@ -140,8 +150,8 @@ class ClientQrPromptActivity : AppCompatActivity() {
 
     private fun buildBottomSheetUi() {
         sheet = createBottomSheetLayout(
-            title = if (isCreateMode) "Create Passkey" else "Sign In",
-            initialStatus = "Preparing...",
+            title = getString(if (isCreateMode) R.string.client_title_create_passkey else R.string.client_title_sign_in),
+            initialStatus = getString(R.string.client_status_preparing),
             onDismiss = ::cancelCeremony
         )
 

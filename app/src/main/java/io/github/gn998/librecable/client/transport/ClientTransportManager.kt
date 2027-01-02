@@ -26,6 +26,15 @@ import kotlinx.coroutines.launch
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 
+/**
+ * Locale-agnostic client session progress states resolved into string resources at the Activity boundary.
+ */
+sealed interface ClientTransportStatus {
+    data object WaitingForScan : ClientTransportStatus
+    data object Connecting : ClientTransportStatus
+    data object VerifyingOnPeer : ClientTransportStatus
+}
+
 class ClientTransportManager(
     private val bleScanner: HybridBleScanner
 ) {
@@ -45,7 +54,7 @@ class ClientTransportManager(
     private var sessionTimeoutJob: Job? = null
 
     @Volatile
-    var onStatusUpdate: ((String) -> Unit)? = null
+    var onStatusUpdate: ((ClientTransportStatus) -> Unit)? = null
 
     @Volatile
     var onPeerConnected: (() -> Unit)? = null
@@ -119,7 +128,7 @@ class ClientTransportManager(
                 return@launch
             }
 
-            onStatusUpdate?.invoke("Scan with other device")
+            onStatusUpdate?.invoke(ClientTransportStatus.WaitingForScan)
 
             // Enforce a 90-second overall ceremony timeout while waiting for QR scan and user verification
             synchronized(this@ClientTransportManager) {
@@ -141,7 +150,7 @@ class ClientTransportManager(
         onSuccess: (Ctap2Response) -> Unit,
         onError: (String) -> Unit
     ) {
-        onStatusUpdate?.invoke("Connecting...")
+        onStatusUpdate?.invoke(ClientTransportStatus.Connecting)
 
         // Derive 32-byte Noise PSK (purpose = 3) using the decrypted 16-byte BLE advert plaintext as salt
         val psk = CryptoHelper.hkdf(
@@ -205,7 +214,7 @@ class ClientTransportManager(
                     // Send framed CTAP command (0x01 = typeCTAP || commandByte || CBOR) before hiding QR and updating UI per PXP v1.0 §6.2
                     sendEncryptedFrame(sourceChannel, byteArrayOf(0x01) + negotiated.payload)
                     onPeerConnected?.invoke()
-                    onStatusUpdate?.invoke("Verify on other device...")
+                    onStatusUpdate?.invoke(ClientTransportStatus.VerifyingOnPeer)
                 } else {
                     val decrypted = noiseSession.decrypt(frame)
 

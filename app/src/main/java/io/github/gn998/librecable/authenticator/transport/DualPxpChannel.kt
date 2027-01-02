@@ -21,8 +21,8 @@ class DualPxpChannel(
     private val onAuthenticateClientHello: (ByteArray) -> ByteArray,
     private val onHandshakeCompleted: (ByteArray) -> Unit,
     private val onMessageReceived: (ByteArray) -> Unit,
-    private val onStatusUpdate: (String) -> Unit,
-    private val onDisconnected: (String?) -> Unit,
+    private val onStatusUpdate: (TransportStatus) -> Unit,
+    private val onDisconnected: (Boolean) -> Unit,
     private val isNetworkAvailable: () -> Boolean = { true }
 ) : PxpDataChannel {
 
@@ -100,7 +100,8 @@ class DualPxpChannel(
             // Skip WebSocket allocation immediately when offline or behind a captive portal per PXP v1.0 §6.1 channel availability intersection
             if (0 !in supportedTransports || !isNetworkAvailable()) {
                 if (0 in supportedTransports && assignedPsm == null && synchronized(stateLock) { !isStopped }) {
-                    onStatusUpdate("WebSocket Error: Network unavailable")
+                    Log.w("DualPxpChannel", "WebSocket Error: Network unavailable")
+                    onStatusUpdate(TransportStatus.Failed)
                 }
                 return finishL2capOnlyPreparation(assignedPsm)
             }
@@ -112,9 +113,11 @@ class DualPxpChannel(
                 ephemeralTunnelId = ephemeralTunnelIdProvider(),
                 onConnected = { routingId -> wsReady.complete(routingId) },
                 onMessageReceived = { frame -> onChildMessage(ws, frame) },
-                onStatusUpdate = { status ->
-                    if (status.startsWith("WebSocket Error:") && shouldForwardWsError(ws)) {
-                        onStatusUpdate(status)
+                onStatusUpdate = { event ->
+                    // Filter candidate WebSocket errors via typed event guard instead of English prefix matching
+                    when (event) {
+                        TunnelWebsocket.Event.Error if shouldForwardWsError(ws) -> onStatusUpdate(TransportStatus.Failed)
+                        else -> Unit
                     }
                 },
                 onDisconnected = {
@@ -155,7 +158,8 @@ class DualPxpChannel(
                 }
             }
             if (routingId == null && !wsReady.isCompleted && shouldForwardWsError(ws)) {
-                onStatusUpdate("WebSocket Error: Connection timed out")
+                Log.w("DualPxpChannel", "WebSocket Error: Connection timed out")
+                onStatusUpdate(TransportStatus.Failed)
             }
 
             return finalizeDualPreparation(assignedPsm, routingId, ws)
@@ -287,7 +291,7 @@ class DualPxpChannel(
                 onAuthenticateClientHello(frame)
             } catch (e: Exception) {
                 Log.w("DualPxpChannel", "Rejected invalid ClientHello on candidate channel: ${e.message}")
-                var terminateError: String? = null
+                var terminateWithFailure = false
                 synchronized(stateLock) {
                     if (l2capCandidate === source) l2capCandidate = null
                     if (wsCandidate === source) wsCandidate = null
@@ -296,12 +300,12 @@ class DualPxpChannel(
                         !notifiedDisconnect
                     ) {
                         notifiedDisconnect = true
-                        terminateError = e.message ?: "Handshake failed"
+                        terminateWithFailure = true
                     }
                 }
                 source.cancel()
-                if (terminateError != null) {
-                    onDisconnected(terminateError)
+                if (terminateWithFailure) {
+                    onDisconnected(true)
                 }
                 return
             }
@@ -361,7 +365,7 @@ class DualPxpChannel(
             }
         }
         if (shouldNotify) {
-            onDisconnected(null)
+            onDisconnected(false)
         }
     }
 

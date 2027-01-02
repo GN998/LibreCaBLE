@@ -1,0 +1,54 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- System Credential Provider metadata & picker entries -->
+    <string name="provider_settings_subtitle">跨设备扫码通行密钥</string>
+    <string name="provider_entry_scan_qr">扫描二维码</string>
+    <string name="provider_get_subtitle_fallback">其他设备</string>
+    <string name="provider_create_description">保存到其他设备</string>
+    <string name="provider_create_description_with_rp">保存到其他设备 • %1$s</string>
+
+    <!-- Foreground Service notification -->
+    <string name="fgs_channel_name">通行密钥跨设备会话</string>
+    <string name="fgs_notification_text">正在与附近设备进行身份验证…</string>
+
+    <!-- Launcher & Settings dashboard (FidoUriHandlerActivity) -->
+    <string name="title_bluetooth_permissions">蓝牙权限</string>
+    <string name="title_enable_client_provider">启用客户端凭据服务</string>
+    <string name="title_extended_domain_settings">扩展域名设置</string>
+    <string name="menu_privacy_policy">隐私政策</string>
+    <string name="status_enabled">已启用</string>
+    <string name="status_not_enabled">未启用</string>
+    <string name="toast_enable_nearby_permission_in_settings">请在应用设置中开启“附近的设备”权限</string>
+    <string name="toast_bluetooth_permissions_complete">蓝牙权限已完整授予</string>
+    <string name="toast_open_credential_settings">请前往“设置 &gt; 密码与通行密钥”启用 LibreCaBLE</string>
+    <string name="tunnel_status_custom_active">当前已启用自定义配置</string>
+    <string name="tunnel_status_default_active">当前使用默认配置</string>
+    <string name="tunnel_input_hint">0 或 256 - 65535</string>
+    <string name="tunnel_input_error">请输入 0 或 256 至 65535 之间的数字</string>
+    <string name="action_confirm">确认</string>
+    <string name="action_delete">删除</string>
+    <string name="action_cancel">取消</string>
+    <string name="toast_tunnel_default_restored">已恢复默认配置（下次扫码生效）</string>
+    <string name="toast_tunnel_custom_saved">自定义配置已保存（下次扫码生效）</string>
+
+    <!-- Authenticator QR scan prompt (FidoQrScanActivity) -->
+    <string name="auth_title_sign_in_nearby">在附近设备上登录</string>
+    <string name="auth_title_create_passkey_nearby">在附近设备上创建通行密钥</string>
+    <string name="auth_status_connecting_nearby">正在连接附近设备…</string>
+    <string name="auth_status_connected">已连接</string>
+    <string name="auth_status_verifying">正在验证…</string>
+    <string name="auth_status_completed">已完成</string>
+    <string name="auth_status_cancelled_code">已取消（%1$s）</string>
+    <string name="auth_error_bluetooth_permission_required">需要授予蓝牙权限。</string>
+    <string name="auth_error_invalid_fido_qr">无效的 FIDO 二维码。</string>
+    <string name="auth_error_enable_bluetooth">请开启蓝牙后重试。</string>
+    <string name="auth_error_connection_failed">连接失败。</string>
+
+    <!-- Client QR prompt (ClientQrPromptActivity) -->
+    <string name="client_title_create_passkey">创建通行密钥</string>
+    <string name="client_title_sign_in">登录</string>
+    <string name="client_status_preparing">正在准备…</string>
+    <string name="client_status_scan_with_other_device">请使用其他设备扫码</string>
+    <string name="client_status_connecting">正在连接…</string>
+    <string name="client_status_verify_on_other_device">请在其他设备上完成验证…</string>
+</resources>
