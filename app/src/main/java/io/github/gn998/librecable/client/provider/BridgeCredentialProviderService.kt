@@ -21,6 +21,7 @@ import androidx.credentials.provider.CreateEntry
 import androidx.credentials.provider.CredentialProviderService
 import androidx.credentials.provider.ProviderClearCredentialStateRequest
 import androidx.credentials.provider.PublicKeyCredentialEntry
+import io.github.gn998.librecable.R
 import io.github.gn998.librecable.client.ui.ClientQrPromptActivity
 import org.json.JSONObject
 import java.util.concurrent.atomic.AtomicInteger
@@ -49,19 +50,20 @@ class BridgeCredentialProviderService : CredentialProviderService() {
         }
 
         try {
-            val icon = Icon.createWithResource(applicationContext, applicationInfo.icon)
+            // Resolve resources via the active Service Context so system/per-app locale switches take effect immediately
+            val icon = Icon.createWithResource(this, applicationInfo.icon)
             val entries = request.beginGetCredentialOptions
                 .filterIsInstance<BeginGetPublicKeyCredentialOption>()
                 .map { option ->
                     val rpId = runCatching {
                         JSONObject(option.requestJson).optString("rpId", "")
                     }.getOrDefault("")
-                    val subtitle = rpId.ifEmpty { "Other device" }
+                    val subtitle = rpId.ifEmpty { getString(R.string.provider_get_subtitle_fallback) }
 
                     val pendingIntent = buildSelectionPendingIntent(ACTION_CLIENT_GET_PASSKEY)
                     PublicKeyCredentialEntry.Builder(
-                        context = applicationContext,
-                        username = "Scan QR code",
+                        context = this,
+                        username = getString(R.string.provider_entry_scan_qr),
                         pendingIntent = pendingIntent,
                         beginGetPublicKeyCredentialOption = option
                     )
@@ -94,16 +96,16 @@ class BridgeCredentialProviderService : CredentialProviderService() {
                     JSONObject(request.requestJson).optJSONObject("rp")?.optString("id", "") ?: ""
                 }.getOrDefault("")
                 val description = if (rpId.isNotEmpty()) {
-                    "Save to other device • $rpId"
+                    getString(R.string.provider_create_description_with_rp, rpId)
                 } else {
-                    "Save to other device"
+                    getString(R.string.provider_create_description)
                 }
 
-                val icon = Icon.createWithResource(applicationContext, applicationInfo.icon)
+                val icon = Icon.createWithResource(this, applicationInfo.icon)
                 val pendingIntent = buildSelectionPendingIntent(ACTION_CLIENT_CREATE_PASSKEY)
 
                 val createEntry = CreateEntry.Builder(
-                    accountName = "Scan QR code",
+                    accountName = getString(R.string.provider_entry_scan_qr),
                     pendingIntent = pendingIntent
                 )
                     .setDescription(description)

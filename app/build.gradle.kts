@@ -96,6 +96,11 @@ android {
         buildConfig = true
     }
 
+    androidResources {
+        // Generate per-app locale configuration automatically for Android 14+ system App Languages settings
+        generateLocaleConfig = true
+    }
+
     testOptions {
         // Expose AndroidManifest.xml and assets to Robolectric so BridgeApplication.onCreate() runs automatically
         unitTests.isIncludeAndroidResources = true

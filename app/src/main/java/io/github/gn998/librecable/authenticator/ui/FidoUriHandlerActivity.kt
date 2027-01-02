@@ -32,6 +32,7 @@ import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.credentials.CredentialManager
+import io.github.gn998.librecable.R
 import io.github.gn998.librecable.client.provider.BridgeCredentialProviderService
 import io.github.gn998.librecable.core.security.TunnelConfigManager
 import io.github.gn998.librecable.core.ui.BridgeUiTheme
@@ -77,7 +78,7 @@ class FidoUriHandlerActivity : AppCompatActivity() {
                     )
                 )
             } catch (e: Exception) {
-                Toast.makeText(this, "Enable Nearby devices permission in App Settings", Toast.LENGTH_LONG).show()
+                Toast.makeText(this, R.string.toast_enable_nearby_permission_in_settings, Toast.LENGTH_LONG).show()
             }
         }
     }
@@ -98,7 +99,13 @@ class FidoUriHandlerActivity : AppCompatActivity() {
             orientation = LinearLayout.VERTICAL
             addView(createCardGroup(blePermissionView, clientProviderView))
             addView(
-                createCardGroup(createDashboardRow("Extended Domain Settings", selectableBgRes, ::showTunnelSettingsDialog)),
+                createCardGroup(
+                    createDashboardRow(
+                        getString(R.string.title_extended_domain_settings),
+                        selectableBgRes,
+                        ::showTunnelSettingsDialog
+                    )
+                ),
                 LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT,
                     LinearLayout.LayoutParams.WRAP_CONTENT
@@ -152,11 +159,11 @@ class FidoUriHandlerActivity : AppCompatActivity() {
     }
 
     override fun onCreateOptionsMenu(menu: Menu): Boolean {
-        menu.add(Menu.NONE, 2, Menu.NONE, "Enable Client Provider")
+        menu.add(Menu.NONE, 2, Menu.NONE, R.string.title_enable_client_provider)
             .setShowAsAction(MenuItem.SHOW_AS_ACTION_NEVER)
-        menu.add(Menu.NONE, 1, Menu.NONE, "Extended Domain Settings")
+        menu.add(Menu.NONE, 1, Menu.NONE, R.string.title_extended_domain_settings)
             .setShowAsAction(MenuItem.SHOW_AS_ACTION_NEVER)
-        menu.add(Menu.NONE, 3, Menu.NONE, "Privacy Policy")
+        menu.add(Menu.NONE, 3, Menu.NONE, R.string.menu_privacy_policy)
             .setShowAsAction(MenuItem.SHOW_AS_ACTION_NEVER)
         return true
     }
@@ -216,8 +223,11 @@ class FidoUriHandlerActivity : AppCompatActivity() {
     }
 
     private fun refreshStatusUi() {
-        blePermissionView.setRowStatus("Bluetooth Permissions", missingBlePermissions().isEmpty())
-        clientProviderView.setRowStatus("Enable Client Provider", isClientProviderEnabled())
+        blePermissionView.setRowStatus(
+            getString(R.string.title_bluetooth_permissions),
+            missingBlePermissions().isEmpty()
+        )
+        clientProviderView.setRowStatus(getString(R.string.title_enable_client_provider), isClientProviderEnabled())
     }
 
     // Guard against platform NullPointerException on API 34 devices when the system credential service is absent
@@ -227,7 +237,7 @@ class FidoUriHandlerActivity : AppCompatActivity() {
     }.getOrDefault(false)
 
     private fun TextView.setRowStatus(title: String, enabled: Boolean) {
-        val status = if (enabled) "Enabled" else "Not enabled"
+        val status = getString(if (enabled) R.string.status_enabled else R.string.status_not_enabled)
         val full = "$title\n$status"
         val start = full.length - status.length
         val color = if (enabled) BridgeUiTheme.COLOR_BADGE_SUCCESS else BridgeUiTheme.COLOR_ERROR
@@ -241,7 +251,7 @@ class FidoUriHandlerActivity : AppCompatActivity() {
     private fun requestOrVerifyBlePermissions() {
         val missing = missingBlePermissions()
         if (missing.isEmpty()) {
-            Toast.makeText(this, "Bluetooth permissions are complete", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, R.string.toast_bluetooth_permissions_complete, Toast.LENGTH_SHORT).show()
             return
         }
         canShowBleRationale = missing.any(::shouldShowRequestPermissionRationale)
@@ -254,7 +264,7 @@ class FidoUriHandlerActivity : AppCompatActivity() {
             // Launch system credential provider settings directly without deprecated result tracking
             startIntentSender(pendingIntent.intentSender, null, 0, 0, 0)
         } catch (e: Exception) {
-            Toast.makeText(this, "Open Settings > Passwords & passkeys to enable LibreCaBLE", Toast.LENGTH_LONG).show()
+            Toast.makeText(this, R.string.toast_open_credential_settings, Toast.LENGTH_LONG).show()
         }
     }
 
@@ -271,14 +281,17 @@ class FidoUriHandlerActivity : AppCompatActivity() {
         if (tunnelSettingsDialog?.isShowing == true) return
         val customId = TunnelConfigManager.getCustomTunnelId()
         val statusView = TextView(this).apply {
-            text = if (customId != null) "Custom configuration active" else "Currently using default configuration"
+            text = getString(
+                if (customId != null) R.string.tunnel_status_custom_active
+                else R.string.tunnel_status_default_active
+            )
             textSize = 14f
             setPadding(0, 0, 0, dp(8))
         }
         val inputField = EditText(this).apply {
             inputType = InputType.TYPE_CLASS_NUMBER
             filters = arrayOf(InputFilter.LengthFilter(5))
-            hint = "0 or 256 - 65535"
+            hint = getString(R.string.tunnel_input_hint)
             customId?.let {
                 setText(it.toString())
                 setSelection(text.length)
@@ -293,14 +306,14 @@ class FidoUriHandlerActivity : AppCompatActivity() {
         }
 
         val dialog = AlertDialog.Builder(this)
-            .setTitle("Extended Domain Settings")
+            .setTitle(R.string.title_extended_domain_settings)
             .setView(container)
-            .setPositiveButton("Confirm", null)
-            .setNeutralButton("Delete") { _, _ ->
+            .setPositiveButton(R.string.action_confirm, null)
+            .setNeutralButton(R.string.action_delete) { _, _ ->
                 TunnelConfigManager.clearCustomTunnelId()
-                Toast.makeText(this, "Default configuration restored (applies on next scan)", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this, R.string.toast_tunnel_default_restored, Toast.LENGTH_SHORT).show()
             }
-            .setNegativeButton("Cancel", null)
+            .setNegativeButton(R.string.action_cancel, null)
             .create()
 
         dialog.setOnShowListener {
@@ -308,10 +321,10 @@ class FidoUriHandlerActivity : AppCompatActivity() {
             dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
                 val parsed = inputField.text.toString().trim().toIntOrNull()
                 if (parsed == null || !TunnelConfigManager.isValidTunnelId(parsed)) {
-                    inputField.error = "Enter 0 or a number between 256 and 65535"
+                    inputField.error = getString(R.string.tunnel_input_error)
                 } else {
                     TunnelConfigManager.setCustomTunnelId(parsed)
-                    Toast.makeText(this, "Custom configuration saved (applies on next scan)", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(this, R.string.toast_tunnel_custom_saved, Toast.LENGTH_SHORT).show()
                     dialog.dismiss()
                 }
             }

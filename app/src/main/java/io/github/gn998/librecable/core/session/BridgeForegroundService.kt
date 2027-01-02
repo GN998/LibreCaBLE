@@ -8,6 +8,7 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.IBinder
 import android.util.Log
+import io.github.gn998.librecable.R
 
 /**
  * Maintain foreground process priority (oom_adj <= 200) during active caBLE sessions so full-screen
@@ -25,7 +26,7 @@ class BridgeForegroundService : Service() {
         super.onCreate()
         val channel = NotificationChannel(
             CHANNEL_ID,
-            "Passkey Hybrid Session",
+            getString(R.string.fgs_channel_name),
             NotificationManager.IMPORTANCE_LOW
         )
         getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
@@ -34,7 +35,7 @@ class BridgeForegroundService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val notification = Notification.Builder(this, CHANNEL_ID)
             .setContentTitle("LibreCaBLE")
-            .setContentText("Authenticating with nearby device...")
+            .setContentText(getString(R.string.fgs_notification_text))
             .setSmallIcon(applicationInfo.icon)
             .setOngoing(true)
             .build()
